@@ -765,6 +765,7 @@ body {
   max-width: 520px;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
 }
 .trelons-avatar {
   width: 34px;
@@ -779,7 +780,10 @@ body {
 }
 .trelons-chat-box {
   height: 290px;
+  width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -789,7 +793,13 @@ body {
   border-radius: var(--radius);
   margin-bottom: 0.75rem;
 }
-.trelons-msg { display: flex; flex-direction: column; gap: 0.45rem; }
+.trelons-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: 100%;
+  min-width: 0;
+}
 .trelons-msg.user { align-items: flex-end; }
 .trelons-msg.agent { align-items: flex-start; }
 
@@ -799,6 +809,8 @@ body {
   border-radius: var(--radius);
   font-size: var(--text-sm);
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .trelons-msg.user .trelons-bubble {
   background: var(--ink);
@@ -812,6 +824,7 @@ body {
 
 .trelons-rec-list {
   width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -821,11 +834,22 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 0.6rem;
+  width: 100%;
+  min-width: 0;
   padding: 0.6rem 0.8rem;
   border-radius: var(--radius);
   background: var(--paper);
   border: 1px solid var(--line);
   font-size: var(--text-sm);
+}
+.trelons-rec-card > div {
+  min-width: 0;
+  flex: 1;
+}
+.trelons-rec-card strong {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .trelons-rec-meta {
   display: block;
