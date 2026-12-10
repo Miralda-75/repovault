@@ -52,7 +52,7 @@ async function loadRepositories() {
     renderRepositories();
   } catch (err) {
     console.error(err);
-    grid.innerHTML = `<div class="empty-state">Gagal terhubung ke Supabase. Pastikan API Key di <code>js/config.js</code> sudah benar.</div>`;
+    grid.innerHTML = `<div class="empty-state">Error Asli: <code>${err.message || JSON.stringify(err)}</code></div>`;
   }
 }
 
