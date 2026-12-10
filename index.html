@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RepoVault — Curated Developer Resource Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css" />
   <!-- Supabase JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -26,6 +27,9 @@
     </div>
 
     <div class="nav-actions">
+      <button id="trelonsNavBtn" class="nav-ai-btn" title="Tanya Trelons AI" aria-label="Tanya Trelons AI">
+        <img src="img/trelons-logo.png" alt="" width="40" height="40" draggable="false">
+      </button>
       <span id="roleBadge" class="role-badge guest">Public</span>
       <button id="authBtn" class="btn btn-ghost">Sign In</button>
     </div>
@@ -40,7 +44,12 @@
 
     <section class="controls-bar">
       <div class="search-box">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+        </span>
         <input type="text" id="searchInput" placeholder="Cari nama repo, bahasa, atau fungsi... (Tekan '/' untuk fokus)" />
       </div>
 
@@ -64,8 +73,8 @@
   <section id="adminDashboardView" class="container hidden">
     <div class="admin-header">
       <div>
-        <h2>⚡ RepoVault Owner Console</h2>
-        <p style="color: var(--text-secondary); font-size: 0.9rem;">Statistik real-time pengunjung & aktivitas brankas dari Supabase</p>
+        <h2>RepoVault Owner Console</h2>
+        <p style="color: var(--ink-3); font-size: 0.9rem;">Statistik real-time pengunjung &amp; aktivitas brankas dari Supabase</p>
       </div>
       <button id="backToVaultBtn" class="btn btn-ghost">← Kembali ke Brankas</button>
     </div>
@@ -91,17 +100,17 @@
 
     <div class="admin-panels-grid">
       <div class="panel-box">
-        <h3>📊 Trafik Pengunjung (7 Hari Terakhir)</h3>
+        <h3>Trafik Pengunjung (7 Hari Terakhir)</h3>
         <div id="trafficChart" class="traffic-chart"></div>
       </div>
 
       <div class="panel-box">
-        <h3>🔥 Top Cloned Repositories</h3>
+        <h3>Top Cloned Repositories</h3>
         <div id="topReposList"></div>
       </div>
 
       <div class="panel-box" style="grid-column: 1 / -1;">
-        <h3>🛡️ Live Activity & Auth Audit Log</h3>
+        <h3>Live Activity &amp; Auth Audit Log</h3>
         <div id="activityLogList"></div>
       </div>
     </div>
@@ -112,7 +121,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <h3 id="authModalTitle">Access RepoVault</h3>
-        <button class="icon-btn close-modal">✕</button>
+        <button class="icon-btn close-modal" aria-label="Tutup">✕</button>
       </div>
       <form id="authForm">
         <div class="form-group">
@@ -126,7 +135,7 @@
         <button type="submit" id="authSubmitBtn" data-mode="signin" class="btn btn-primary" style="width: 100%; margin-top: 0.5rem;">Sign In</button>
       </form>
       <p style="text-align: center; margin-top: 1rem; font-size: 0.82rem;">
-        <a href="#" id="toggleAuthMode" style="color: var(--accent-cyan); text-decoration: none;">Belum punya akun? Daftar</a>
+        <a href="#" id="toggleAuthMode" style="color: var(--accent); text-underline-offset: 3px;">Belum punya akun? Daftar</a>
       </p>
     </div>
   </div>
@@ -136,14 +145,14 @@
     <div class="modal-card">
       <div class="modal-head">
         <h3 id="repoModalTitle">Tambah Repository Baru</h3>
-        <button class="icon-btn close-modal">✕</button>
+        <button class="icon-btn close-modal" aria-label="Tutup">✕</button>
       </div>
       <form id="repoForm">
         <div class="form-group">
           <label>GitHub Repository URL (Otomatis Tarik Data)</label>
           <div class="input-with-btn">
             <input type="url" id="repoUrlInput" placeholder="https://github.com/owner/repo" required />
-            <button type="button" id="fetchGithubBtn" class="btn btn-ghost" style="white-space: nowrap;">⚡ Fetch Info</button>
+            <button type="button" id="fetchGithubBtn" class="btn btn-ghost">Fetch Info</button>
           </div>
         </div>
 
@@ -169,7 +178,7 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Bahasa & Stars</label>
+            <label>Bahasa &amp; Stars</label>
             <div class="input-with-btn">
               <input type="text" id="repoLangInput" placeholder="JS" />
               <input type="text" id="repoStarsInput" placeholder="10k+" />
@@ -196,14 +205,14 @@
   <div id="trelonsModal" class="modal-backdrop hidden">
     <div class="modal-card trelons-window">
       <div class="modal-head">
-        <div style="display:flex; align-items:center; gap:0.55rem;">
-          <span class="trelons-avatar">🤖</span>
+        <div style="display:flex; align-items:center; gap:0.65rem;">
+          <span class="trelons-avatar">T</span>
           <div>
             <h3 style="font-size:1rem;">Trelons AI Curator</h3>
-            <span style="font-size:0.74rem; color:var(--accent-cyan);">RepoVault Intelligent Search Agent</span>
+            <span style="font-size:0.74rem; color:var(--ink-3);">RepoVault Intelligent Search Agent</span>
           </div>
         </div>
-        <button id="closeTrelonsBtn" class="icon-btn">✕</button>
+        <button id="closeTrelonsBtn" class="icon-btn" aria-label="Tutup">✕</button>
       </div>
 
       <div id="trelonsChatBox" class="trelons-chat-box">
@@ -215,9 +224,9 @@
       </div>
 
       <div class="trelons-chips">
-        <button type="button" class="trelons-chip" data-prompt="Carikan repo komponen UI modern buat web">🎨 Komponen UI</button>
-        <button type="button" class="trelons-chip" data-prompt="Butuh API gratis buat latihan proyek">🔌 API Gratis</button>
-        <button type="button" class="trelons-chip" data-prompt="Roadmap belajar web developer dari nol">🗺️ Roadmap Belajar</button>
+        <button type="button" class="trelons-chip" data-prompt="Carikan repo komponen UI modern buat web">Komponen UI</button>
+        <button type="button" class="trelons-chip" data-prompt="Butuh API gratis buat latihan proyek">API Gratis</button>
+        <button type="button" class="trelons-chip" data-prompt="Roadmap belajar web developer dari nol">Roadmap Belajar</button>
       </div>
 
       <form id="trelonsForm" class="input-with-btn" style="margin-top:0.75rem;">
@@ -227,17 +236,9 @@
     </div>
   </div>
 
-  <!-- FLOATING ACTION DOCK (KANAN BAWAH - FIXED) -->
+  <!-- FLOATING ACTION DOCK (KANAN BAWAH - khusus tombol Add Repo admin) -->
   <div class="floating-dock">
     <button id="addRepoBtn" class="btn btn-primary floating-add-btn hidden">+ Add Repo</button>
-    <button id="trelonsNavBtn" class="floating-ai-btn" title="Tanya Trelons AI">
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 2a4 4 0 0 1 4 4v2h2a2 2 0 0 1 2 2v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-6a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"></path>
-        <circle cx="9" cy="13" r="1.2" fill="currentColor"></circle>
-        <circle cx="15" cy="13" r="1.2" fill="currentColor"></circle>
-        <path d="M9 17h6"></path>
-      </svg>
-    </button>
   </div>
 
   <!-- TOAST NOTIFICATION -->
