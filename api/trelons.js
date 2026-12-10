@@ -12,7 +12,7 @@ async function callGroq(apiKey, model, messages, useJsonMode) {
     model,
     messages,
     temperature: 0.4,
-    max_tokens: 1500 // model reasoning butuh ruang ekstra sebelum jawaban JSON
+    max_tokens: 1000
   };
   if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "low";
   if (useJsonMode) body.response_format = { type: "json_object" };
@@ -55,8 +55,8 @@ export default async function handler(req, res) {
     owner: r.owner,
     category: r.category,
     language: r.language,
-    description: cut(r.description, 140),
-    notes: cut(r.notes, 100)
+    description: cut(r.description, 110),
+    notes: cut(r.notes, 80)
   }));
   const validIds = new Set(catalog.map((r) => r.id));
 
@@ -92,9 +92,9 @@ ${JSON.stringify(catalog)}
 `;
 
   const historyMessages = (Array.isArray(chatHistory) ? chatHistory : [])
-    .slice(-6)
+    .slice(-4)
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-    .map((m) => ({ role: m.role, content: cut(m.content, 500) }));
+    .map((m) => ({ role: m.role, content: cut(m.content, 350) }));
 
   const messages = [
     { role: "system", content: systemPrompt },
@@ -123,9 +123,18 @@ ${JSON.stringify(catalog)}
         break;
       }
       const msg = (data?.error?.message || "").toLowerCase();
-      const modelGone = response.status === 404 || msg.includes("does not exist") || msg.includes("decommissioned") || msg.includes("not found");
-      if (!modelGone) break; // error lain (401/429/dll) -> jangan ganti model, tampilkan saja
-      console.error("[trelons] model tidak tersedia, coba berikutnya:", model);
+      // Otomatis fallback ke model berikutnya jika model tidak ditemukan (404), kena limit (429), atau payload kebesaran (413)
+      const shouldFallback =
+        response.status === 404 ||
+        response.status === 429 ||
+        response.status === 413 ||
+        msg.includes("does not exist") ||
+        msg.includes("decommissioned") ||
+        msg.includes("not found") ||
+        msg.includes("rate limit");
+
+      if (!shouldFallback) break; // error autentikasi (401) -> langsung tampilkan
+      console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, response.status);
     }
 
     // Error dari Groq jangan ditelan: tampilkan penyebab aslinya
@@ -135,7 +144,7 @@ ${JSON.stringify(catalog)}
 
       let friendly = "Groq menolak permintaan: " + detail;
       if (response.status === 401) friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
-      else if (response.status === 429) friendly = "Limit Groq tercapai. Tunggu sebentar lalu coba lagi.";
+      else if (response.status === 429) friendly = "Limit Groq tercapai di semua model. Tunggu sebentar lalu coba lagi.";
       else if (response.status === 413) friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
 
       return res.status(502).json({ error: friendly });
