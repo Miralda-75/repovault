@@ -3,7 +3,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { userMessage, reposContext } = req.body;
+  const { userMessage, reposContext } = req.body || {};
   const apiKey = process.env.GROQ_API_KEY; // Disimpan aman di Vercel Environment Variables
 
   if (!apiKey) {
@@ -11,6 +11,23 @@ export default async function handler(req, res) {
       error: "API Key Trelons belum dikonfigurasi di server Vercel."
     });
   }
+
+  if (!userMessage || typeof userMessage !== "string") {
+    return res.status(400).json({ error: "Pesan kosong." });
+  }
+
+  // Padatkan katalog biar nggak melewati batas token Groq (tier gratis)
+  const cut = (s, n) => String(s || "").slice(0, n);
+  const catalog = (Array.isArray(reposContext) ? reposContext : []).map((r) => ({
+    id: r.id,
+    name: r.name,
+    owner: r.owner,
+    category: r.category,
+    language: r.language,
+    description: cut(r.description, 140),
+    notes: cut(r.notes, 100)
+  }));
+  const validIds = new Set(catalog.map((r) => r.id));
 
   const systemPrompt = `
 Kamu adalah **Trelons**, AI Curator Agent resmi dari webapp **RepoVault** (Curated Developer Resource Hub).
@@ -27,7 +44,7 @@ ATURAN KETAT:
 4. Jika tidak ada repo yang cocok sama sekali di brankas, isi "recommended_ids": [] dan jelaskan dengan sopan di "reply" bahwa koleksi tersebut belum tersedia di RepoVault, dan jangan bertele tele saat menjawab atau menjelaskan sesuatu, jelaskan atau jawab dengan jelas,tegas,ramah pada semua user.
 
 DATA_REPO_VAULT:
-${JSON.stringify(reposContext)}
+${JSON.stringify(catalog)}
 `;
 
   try {
@@ -44,19 +61,45 @@ ${JSON.stringify(reposContext)}
           { role: "user", content: userMessage }
         ],
         temperature: 0.3,
+        max_tokens: 500,
         response_format: { type: "json_object" }
       })
     });
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
+
+    // Error dari Groq jangan ditelan: tampilkan penyebab aslinya
+    if (!response.ok) {
+      const detail = data?.error?.message || `status ${response.status}`;
+      console.error("[trelons] Groq error", response.status, detail);
+
+      let friendly = "Groq menolak permintaan: " + detail;
+      if (response.status === 401) friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
+      else if (response.status === 429) friendly = "Limit Groq tercapai. Tunggu sebentar lalu coba lagi.";
+      else if (response.status === 413) friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
+
+      return res.status(502).json({ error: friendly });
+    }
+
     const rawContent = data.choices?.[0]?.message?.content || "{}";
-    const parsed = JSON.parse(rawContent);
+    let parsed = {};
+    try {
+      parsed = JSON.parse(rawContent);
+    } catch {
+      console.error("[trelons] Balasan bukan JSON valid:", rawContent.slice(0, 200));
+    }
+
+    // Buang id yang nggak ada di katalog (jaga-jaga model ngarang)
+    const ids = Array.isArray(parsed.recommended_ids)
+      ? parsed.recommended_ids.map(Number).filter((id) => validIds.has(id))
+      : [];
 
     return res.status(200).json({
       reply: parsed.reply || "Maaf, Trelons sedang memproses ulang permintaanmu.",
-      recommended_ids: Array.isArray(parsed.recommended_ids) ? parsed.recommended_ids : []
+      recommended_ids: ids
     });
   } catch (err) {
+    console.error("[trelons] Gagal terhubung:", err);
     return res.status(500).json({ error: "Gagal terhubung ke otak Trelons: " + err.message });
   }
 }
