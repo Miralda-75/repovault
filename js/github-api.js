@@ -1,4 +1,4 @@
-Import { CONFIG } from "./config.js";
+import { CONFIG } from "./config.js";
 import { db } from "./supabase-client.js";
 import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
