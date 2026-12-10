@@ -89,11 +89,11 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
         const item = document.createElement("div");
         item.className = "trelons-rec-card";
         item.innerHTML = `
-          <div>
-            <strong>${escapeHtml(repo.owner)}/${escapeHtml(repo.name)}</strong>
+          <div style="min-width: 0; flex: 1;">
+            <strong style="display: block; word-break: break-word;">${escapeHtml(repo.owner)}/${escapeHtml(repo.name)}</strong>
             <span class="trelons-rec-meta">${escapeHtml(repo.category)} • ${escapeHtml(repo.language)}</span>
           </div>
-          <button type="button" class="btn btn-primary btn-sm">🎯 Visit in Vault</button>
+          <button type="button" class="btn btn-primary btn-sm trelons-go-btn" style="flex-shrink: 0; padding: 6px 12px; font-size: 12px; width: auto; min-width: unset;">Go</button>
         `;
 
         item.querySelector("button").addEventListener("click", () => {
