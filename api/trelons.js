@@ -1,3 +1,37 @@
+// Model dicoba berurutan. Bisa dipaksa lewat env var GROQ_MODEL di Vercel.
+// (llama-3.3-70b-versatile sudah nggak tersedia di akun lu, jadi dilepas)
+const MODELS = [
+  process.env.GROQ_MODEL,
+  "openai/gpt-oss-20b",
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b"
+].filter(Boolean);
+
+async function callGroq(apiKey, model, systemPrompt, userMessage, useJsonMode) {
+  const body = {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userMessage }
+    ],
+    temperature: 0.3,
+    max_tokens: 1500 // model reasoning butuh ruang ekstra sebelum jawaban JSON
+  };
+  if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "low";
+  if (useJsonMode) body.response_format = { type: "json_object" };
+
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(body)
+  });
+  const data = await response.json().catch(() => ({}));
+  return { response, data };
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -48,25 +82,30 @@ ${JSON.stringify(catalog)}
 `;
 
   try {
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userMessage }
-        ],
-        temperature: 0.3,
-        max_tokens: 500,
-        response_format: { type: "json_object" }
-      })
-    });
+    let response, data;
+    for (const model of MODELS) {
+      let useJson = true;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        ({ response, data } = await callGroq(apiKey, model, systemPrompt, userMessage, useJson));
+        if (response.ok) break;
 
-    const data = await response.json().catch(() => ({}));
+        const msg = (data?.error?.message || "").toLowerCase();
+        // Mode JSON nggak didukung model ini -> ulangi tanpa response_format
+        if (response.status === 400 && useJson && (msg.includes("json") || msg.includes("response_format"))) {
+          useJson = false;
+          continue;
+        }
+        break;
+      }
+      if (response.ok) {
+        console.log("[trelons] pakai model:", model);
+        break;
+      }
+      const msg = (data?.error?.message || "").toLowerCase();
+      const modelGone = response.status === 404 || msg.includes("does not exist") || msg.includes("decommissioned") || msg.includes("not found");
+      if (!modelGone) break; // error lain (401/429/dll) -> jangan ganti model, tampilkan saja
+      console.error("[trelons] model tidak tersedia, coba berikutnya:", model);
+    }
 
     // Error dari Groq jangan ditelan: tampilkan penyebab aslinya
     if (!response.ok) {
@@ -84,7 +123,8 @@ ${JSON.stringify(catalog)}
     const rawContent = data.choices?.[0]?.message?.content || "{}";
     let parsed = {};
     try {
-      parsed = JSON.parse(rawContent);
+      const m = rawContent.match(/\{[\s\S]*\}/);
+      parsed = JSON.parse(m ? m[0] : rawContent);
     } catch {
       console.error("[trelons] Balasan bukan JSON valid:", rawContent.slice(0, 200));
     }
