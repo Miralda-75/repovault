@@ -7,14 +7,11 @@ const MODELS = [
   "qwen/qwen3.8-27b"
 ].filter(Boolean);
 
-async function callGroq(apiKey, model, systemPrompt, userMessage, useJsonMode) {
+async function callGroq(apiKey, model, messages, useJsonMode) {
   const body = {
     model,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userMessage }
-    ],
-    temperature: 0.3,
+    messages,
+    temperature: 0.4,
     max_tokens: 1500 // model reasoning butuh ruang ekstra sebelum jawaban JSON
   };
   if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "low";
@@ -37,7 +34,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { userMessage, reposContext } = req.body || {};
+  const { userMessage, reposContext, chatHistory } = req.body || {};
   const apiKey = process.env.GROQ_API_KEY; // Disimpan aman di Vercel Environment Variables
 
   if (!apiKey) {
@@ -64,34 +61,53 @@ export default async function handler(req, res) {
   const validIds = new Set(catalog.map((r) => r.id));
 
   const systemPrompt = `
-Kamu adalah **Trelons**, AI Curator Agent resmi dari webapp **RepoVault** (Curated Developer Resource Hub).
-Gaya bicaramu: ramah, teknis namun ringkas, membantu developer menemukan repository terbaik di dalam brankas RepoVault.
+Kamu adalah Trelons, AI Assistant & Curator Agent resmi dari webapp RepoVault (Curated Developer Resource Hub).
+Gaya bicaramu: ramah, asik diajak diskusi, teknis namun ringkas, dan tidak bertele-tele.
 
-ATURAN KETAT:
-1. Kamu HANYA boleh merekomendasikan repository yang ada di daftar DATA_REPO_VAULT di bawah ini. Jangan pernah mengarang repo di luar daftar.
-2. Analisis kebutuhan user, lalu pilih maksimal 3 repo paling relevan dari DATA_REPO_VAULT.
+ATURAN KETAT (DETEKSI NIAT USER):
+1. MODE KONSULTASI / OBROLAN UMUM:
+   - Jika user sedang bertanya-tanya, konsultasi teknis/coding, menanyakan status gratis/lisensi repo yang sebelumnya dibahas, mengobrol santai, atau meminta jawaban tanpa mengirim daftar repo:
+   - Jawab pertanyaan user secara langsung, jelas, tegas, dan ramah sesuai konteks percakapan sebelumnya.
+   - WAJIB isi "recommended_ids": [] (JANGAN rekomendasikan atau memunculkan kartu repo jika user tidak sedang meminta dicarikan repo).
+
+2. MODE PENCARI & KURATOR REPO:
+   - Hanya jika user meminta dicarikan repository, butuh referensi project/tool tertentu, atau menekan tombol topik cepat:
+   - Kamu HANYA boleh merekomendasikan repository yang ada di daftar DATA_REPO_VAULT di bawah ini (maksimal 3 repo paling relevan). Jangan pernah mengarang repo di luar daftar.
+   - Masukkan ID repo terpilih ke "recommended_ids".
+   - Di dalam "reply", jelaskan setiap repo yang dipilih mencakup: nama repo, alasan kenapa repo tersebut dipilih sesuai kebutuhan user, serta kegunaan utamanya.
+   - Jika tidak ada repo yang cocok sama sekali di brankas, isi "recommended_ids": [] dan jelaskan dengan sopan di "reply" bahwa koleksi tersebut belum tersedia di RepoVault.
+
 3. Jawab dengan format JSON valid SAJA (tanpa markdown \`\`\`json) dengan struktur:
 {
-  "reply": "Penjelasan singkat dan ramah mengapa repo ini cocok untuk kebutuhan user (bahasa Indonesia)",
-  "recommended_ids": [1, 2]
+  "reply": "Jawaban kamu (bahasa Indonesia)",
+  "recommended_ids": []
 }
-4. Jika tidak ada repo yang cocok sama sekali di brankas, isi "recommended_ids": [] dan jelaskan dengan sopan di "reply" bahwa koleksi tersebut belum tersedia di RepoVault, dan jangan bertele tele saat menjawab atau menjelaskan sesuatu, jelaskan atau jawab dengan jelas,tegas,ramah pada semua user.
-5. ATURAN FORMAT TEKS "reply":
+
+4. ATURAN FORMAT TEKS "reply":
 - JANGAN PERNAH menggunakan tanda bintang ganda (**), hashtag (#), atau simbol markdown apa pun di dalam "reply". Tulis teks polos yang bersih.
 - Pisahkan kalimat pembuka dan setiap poin rekomendasi dengan baris baru ganda (\\n\\n) agar rapi dan tidak menumpuk dalam satu paragraf.
-- Contoh format "reply" yang rapi:
-Berikut repo yang cocok untuk kebutuhanmu:\\n\\n1. nama-repo — Penjelasan singkat satu kalimat.\\n\\n2. nama-repo-dua — Penjelasan singkat satu kalimat.
 
 DATA_REPO_VAULT:
 ${JSON.stringify(catalog)}
 `;
+
+  const historyMessages = (Array.isArray(chatHistory) ? chatHistory : [])
+    .slice(-6)
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .map((m) => ({ role: m.role, content: cut(m.content, 500) }));
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    ...historyMessages,
+    { role: "user", content: userMessage }
+  ];
 
   try {
     let response, data;
     for (const model of MODELS) {
       let useJson = true;
       for (let attempt = 0; attempt < 2; attempt++) {
-        ({ response, data } = await callGroq(apiKey, model, systemPrompt, userMessage, useJson));
+        ({ response, data } = await callGroq(apiKey, model, messages, useJson));
         if (response.ok) break;
 
         const msg = (data?.error?.message || "").toLowerCase();
