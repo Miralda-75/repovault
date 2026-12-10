@@ -5,6 +5,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
   const form = document.getElementById("trelonsForm");
   const input = document.getElementById("trelonsInput");
   const chatBox = document.getElementById("trelonsChatBox");
+  const chatHistory = [];
 
   if (!openBtn || !modal) return;
 
@@ -51,7 +52,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
       const res = await fetch("/api/trelons", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userMessage: text, reposContext })
+        body: JSON.stringify({ userMessage: text, reposContext, chatHistory })
       });
 
       const data = await res.json();
@@ -61,6 +62,9 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
         appendMessage("agent", `⚠️ ${data.error || "Terjadi gangguan pada Trelons."}`);
         return;
       }
+
+      chatHistory.push({ role: "user", content: text });
+      chatHistory.push({ role: "assistant", content: data.reply });
 
       const matchedRepos = allRepos.filter((r) => data.recommended_ids.includes(r.id));
       appendMessage("agent", data.reply, matchedRepos, locateRepoCallback, () => {
