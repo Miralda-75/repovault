@@ -1,6 +1,6 @@
 import { CONFIG } from "./config.js";
 import { db } from "./supabase-client.js";
-import { fetchGitHubRepoInfo, searchGitHubRepos } from "./github-api.js";
+import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
 
 // State Aplikasi
@@ -14,18 +14,6 @@ let state = {
   editingRepoId: null,
   userBookmarks: JSON.parse(localStorage.getItem("rv_user_bookmarks") || "[]")
 };
-
-// Mapping kategori vault -> topic GitHub (edit sesuai nama kategori di web lo).
-// Kategori yang nggak ada di sini otomatis dipakai apa adanya (huruf kecil).
-const CATEGORY_TOPIC_MAP = {
-  // "Web Dev": "web-development",
-  // "AI": "machine-learning",
-};
-const GH_MIN_CHARS = 2;
-const GH_DEBOUNCE_MS = 500;
-let ghTimer = null;
-let ghRequestId = 0;
-let ghAbort = null;
 
 // Inisialisasi saat halaman dimuat
 document.addEventListener("DOMContentLoaded", async () => {
@@ -146,7 +134,7 @@ function renderRepositories() {
 
         <p class="repo-desc">${escapeHtml(repo.description || "")}</p>
 
-        ${repo.notes ? `<div class="repo-note">💡 <span>${escapeHtml(repo.notes)}</span></div>` : ""}
+        ${repo.notes ? `<div class="repo-note"><span>${escapeHtml(repo.notes)}</span></div>` : ""}
 
         <div class="card-footer">
           <div class="repo-meta">
@@ -242,7 +230,6 @@ function locateRepoInVault(repoId) {
   });
 
   renderRepositories();
-  scheduleGithubSearch();
 
   setTimeout(() => {
     const card = document.querySelector(`.repo-card[data-id="${repoId}"]`);
@@ -253,115 +240,6 @@ function locateRepoInVault(repoId) {
     }
   }, 100);
 }
-
-// ==== Pencarian live GitHub (hasil tampil di bawah hasil brankas) ====
-function ensureGithubSection() {
-  let box = document.getElementById("githubResults");
-  if (!box) {
-    box = document.createElement("section");
-    box.id = "githubResults";
-    box.className = "hidden";
-    document.getElementById("repoGrid").insertAdjacentElement("afterend", box);
-  }
-  return box;
-}
-
-function scheduleGithubSearch() {
-  clearTimeout(ghTimer);
-  if (ghAbort) ghAbort.abort();
-  ghRequestId++; // hasil request lama otomatis diabaikan
-
-  const keyword = state.searchQuery;
-  const cat = state.activeCategory;
-  const topic = cat === "All" || cat === "Pinned" ? "" : (CATEGORY_TOPIC_MAP[cat] || cat);
-
-  // Tanpa kata kunci & tanpa kategori / baru 1 huruf -> sembunyikan
-  const tooShort = keyword.length > 0 && keyword.length < GH_MIN_CHARS;
-  if ((!keyword && !topic) || tooShort || cat === "Pinned") {
-    ensureGithubSection().classList.add("hidden");
-    return;
-  }
-
-  ghTimer = setTimeout(() => runGithubSearch(keyword, topic), GH_DEBOUNCE_MS);
-}
-
-async function runGithubSearch(keyword, topic) {
-  const box = ensureGithubSection();
-  const myId = ++ghRequestId;
-  ghAbort = new AbortController();
-
-  box.classList.remove("hidden");
-  box.innerHTML = `<h3 class="gh-title" style="margin:28px 0 12px">🌐 Hasil dari GitHub</h3>
-    <div class="loading-state">Mencari di GitHub...</div>`;
-
-  try {
-    const results = await searchGitHubRepos({ keyword, topic, signal: ghAbort.signal });
-    if (myId !== ghRequestId) return; // sudah ada ketikan yang lebih baru
-
-    // Buang yang sudah ada di brankas biar nggak dobel
-    const inVault = new Set(state.repos.map((r) => (r.url || "").toLowerCase().replace(/\.git$/, "")));
-    const fresh = results.filter((r) => !inVault.has(r.url.toLowerCase()));
-
-    renderGithubResults(fresh);
-  } catch (err) {
-    if (err.name === "AbortError" || myId !== ghRequestId) return;
-    box.innerHTML = `<h3 class="gh-title" style="margin:28px 0 12px">🌐 Hasil dari GitHub</h3>
-      <div class="empty-state">${escapeHtml(err.message)}</div>`;
-  }
-}
-
-function renderGithubResults(items) {
-  const box = ensureGithubSection();
-  const title = `<h3 class="gh-title" style="margin:28px 0 12px">🌐 Hasil dari GitHub (${items.length})</h3>`;
-
-  if (items.length === 0) {
-    box.innerHTML = title + `<div class="empty-state">Nggak ada hasil tambahan dari GitHub.</div>`;
-    return;
-  }
-
-  box.innerHTML =
-    title +
-    `<div class="${document.getElementById("repoGrid").className}">` +
-    items
-      .map(
-        (repo) => `
-      <article class="repo-card">
-        <div class="card-top">
-          <span class="category-pill">GitHub</span>
-        </div>
-        <a href="${escapeHtml(repo.url)}" target="_blank" rel="noopener" class="repo-title">
-          <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
-        </a>
-        <p class="repo-desc">${escapeHtml(repo.description)}</p>
-        <div class="card-footer">
-          <div class="repo-meta">
-            <span class="lang-tag"><i class="dot"></i>${escapeHtml(repo.language)}</span>
-            <span class="star-tag">⭐ ${escapeHtml(repo.stars)}</span>
-          </div>
-          <button class="clone-btn" data-clone="git clone ${escapeHtml(repo.url)}.git" onclick="window.copyGhClone(this)">
-            git clone
-          </button>
-        </div>
-      </article>`
-      )
-      .join("") +
-    `</div>`;
-}
-
-// Copy clone command untuk hasil GitHub (nggak ada di DB, jadi tanpa increment clone_count)
-window.copyGhClone = async (btn) => {
-  const cmd = btn.dataset.clone;
-  await navigator.clipboard.writeText(cmd);
-  const originalText = btn.textContent;
-  btn.textContent = "Copied!";
-  btn.classList.add("copied");
-  showToast(`Tersalin: ${cmd}`);
-  setTimeout(() => {
-    btn.textContent = originalText;
-    btn.classList.remove("copied");
-  }, 1800);
-  await db.logEvent("git_clone", cmd);
-};
 
 function setupEventListeners() {
   // Klik Logo Brankas Kiri Atas -> Masuk/Keluar Admin Panel (jika Owner), atau reload (jika Guest)
@@ -381,7 +259,6 @@ function setupEventListeners() {
       e.target.classList.add("active");
       state.activeCategory = e.target.dataset.category;
       renderRepositories();
-      scheduleGithubSearch();
     });
   });
 
@@ -390,7 +267,6 @@ function setupEventListeners() {
   searchInput.addEventListener("input", (e) => {
     state.searchQuery = e.target.value.toLowerCase().trim();
     renderRepositories();
-    scheduleGithubSearch();
   });
 
   document.addEventListener("keydown", (e) => {
