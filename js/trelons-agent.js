@@ -72,13 +72,37 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
     }
   });
 
+  function formatAgentReply(rawText) {
+    let safe = escapeHtml(rawText || "");
+    safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    safe = safe.replace(/\*/g, "");
+    safe = safe.replace(/([:.])\s+(\d+\.\s)/g, "$1\n\n$2");
+
+    const paragraphs = safe
+      .split(/\n{2,}/)
+      .map((p) => p.trim().replace(/\n/g, "<br>"))
+      .filter(Boolean);
+
+    if (paragraphs.length <= 1) {
+      return safe.replace(/\n/g, "<br>");
+    }
+
+    return paragraphs
+      .map((p, idx) => `<p style="margin: ${idx === 0 ? "0" : "0.65rem 0 0"};">${p}</p>`)
+      .join("");
+  }
+
   function appendMessage(sender, text, repos = [], onLocate = null, onCloseModal = null) {
     const msgDiv = document.createElement("div");
     msgDiv.className = `trelons-msg ${sender}`;
 
     const bubble = document.createElement("div");
     bubble.className = "trelons-bubble";
-    bubble.textContent = text;
+    if (sender === "agent") {
+      bubble.innerHTML = formatAgentReply(text);
+    } else {
+      bubble.textContent = text;
+    }
     msgDiv.appendChild(bubble);
 
     if (repos.length > 0) {
