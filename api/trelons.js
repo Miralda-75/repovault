@@ -76,6 +76,11 @@ ATURAN KETAT:
   "recommended_ids": [1, 2]
 }
 4. Jika tidak ada repo yang cocok sama sekali di brankas, isi "recommended_ids": [] dan jelaskan dengan sopan di "reply" bahwa koleksi tersebut belum tersedia di RepoVault, dan jangan bertele tele saat menjawab atau menjelaskan sesuatu, jelaskan atau jawab dengan jelas,tegas,ramah pada semua user.
+5. ATURAN FORMAT TEKS "reply":
+- JANGAN PERNAH menggunakan tanda bintang ganda (**), hashtag (#), atau simbol markdown apa pun di dalam "reply". Tulis teks polos yang bersih.
+- Pisahkan kalimat pembuka dan setiap poin rekomendasi dengan baris baru ganda (\\n\\n) agar rapi dan tidak menumpuk dalam satu paragraf.
+- Contoh format "reply" yang rapi:
+Berikut repo yang cocok untuk kebutuhanmu:\\n\\n1. nama-repo — Penjelasan singkat satu kalimat.\\n\\n2. nama-repo-dua — Penjelasan singkat satu kalimat.
 
 DATA_REPO_VAULT:
 ${JSON.stringify(catalog)}
