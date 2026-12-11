@@ -58,6 +58,11 @@ export const db = {
   },
 
   async incrementCloneCount(id, currentCount) {
+    // Utamakan fungsi database yang cuma bisa +1 (pengunjung tidak perlu izin UPDATE ke tabel repos)
+    const { error: rpcError } = await supabase.rpc("increment_clone_count", { p_repo_id: id });
+    if (!rpcError) return;
+
+    // Cadangan: cara lama, tetap jalan selama fungsi SQL-nya belum dibuat / policy lama masih ada
     const { error } = await supabase
       .from("repos")
       .update({ clone_count: (currentCount || 0) + 1 })
