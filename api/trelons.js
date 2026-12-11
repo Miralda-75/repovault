@@ -3,8 +3,11 @@
 const MODELS = [
   process.env.GROQ_MODEL,
   "openai/gpt-oss-20b",
+  "llama-3.1-8b-instant",
   "openai/gpt-oss-120b",
-  "qwen/qwen3.8-27b"
+  "qwen/qwen3-32b",
+  "qwen/qwen3.8-27b",
+  "gemma2-9b-it"
 ].filter(Boolean);
 
 async function callGroq(apiKey, model, messages, useJsonMode) {
@@ -118,55 +121,66 @@ ${JSON.stringify(catalog)}
         }
         break;
       }
-      if (response.ok) {
-        console.log("[trelons] pakai model:", model);
-        break;
-      }
-      const msg = (data?.error?.message || "").toLowerCase();
-      // Otomatis fallback ke model berikutnya jika model tidak ditemukan (404), kena limit (429), atau payload kebesaran (413)
-      const shouldFallback =
-        response.status === 404 ||
-        response.status === 429 ||
-        response.status === 413 ||
-        msg.includes("does not exist") ||
-        msg.includes("decommissioned") ||
-        msg.includes("not found") ||
-        msg.includes("rate limit");
 
-      if (!shouldFallback) break; // error autentikasi (401) -> langsung tampilkan
-      console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, response.status);
+      if (!response.ok) {
+        if (response.status === 401) break; // error autentikasi (401) -> langsung tampilkan
+        console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, response.status);
+        continue;
+      }
+
+      const rawContent = data.choices?.[0]?.message?.content || "";
+      if (!rawContent.trim()) {
+        console.warn("[trelons] model mengembalikan jawaban kosong, pindah ke model berikutnya:", model);
+        continue;
+      }
+
+      let parsed = {};
+      try {
+        const m = rawContent.match(/\{[\s\S]*\}/);
+        parsed = JSON.parse(m ? m[0] : rawContent);
+      } catch {
+        const cleanedText = rawContent.replace(/```json|```/g, "").trim();
+        if (cleanedText) {
+          parsed = { reply: cleanedText, recommended_ids: [] };
+        } else {
+          console.error("[trelons] Balasan bukan JSON valid, pindah ke model berikutnya:", model, rawContent.slice(0, 200));
+          continue;
+        }
+      }
+
+      if (!parsed.reply || typeof parsed.reply !== "string") {
+        console.warn("[trelons] field reply kosong, pindah ke model berikutnya:", model);
+        continue;
+      }
+
+      // Buang id yang nggak ada di katalog (jaga-jaga model ngarang)
+      const ids = Array.isArray(parsed.recommended_ids)
+        ? parsed.recommended_ids.map(Number).filter((id) => validIds.has(id))
+        : [];
+
+      console.log("[trelons] pakai model:", model);
+      return res.status(200).json({
+        reply: parsed.reply,
+        recommended_ids: ids
+      });
     }
 
-    // Error dari Groq jangan ditelan: tampilkan penyebab aslinya
-    if (!response.ok) {
-      const detail = data?.error?.message || `status ${response.status}`;
-      console.error("[trelons] Groq error", response.status, detail);
+    // Error dari Groq jangan ditelan: tampilkan penyebab aslinya jika SEMUA model gagal
+    if (!response?.ok) {
+      const detail = data?.error?.message || `status ${response?.status || 500}`;
+      console.error("[trelons] Groq error", response?.status, detail);
 
       let friendly = "Groq menolak permintaan: " + detail;
-      if (response.status === 401) friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
-      else if (response.status === 429) friendly = "Limit Groq tercapai di semua model. Tunggu sebentar lalu coba lagi.";
-      else if (response.status === 413) friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
+      if (response?.status === 401) friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
+      else if (response?.status === 429) friendly = "Limit Groq tercapai di semua model. Tunggu sebentar lalu coba lagi.";
+      else if (response?.status === 413) friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
 
       return res.status(502).json({ error: friendly });
     }
 
-    const rawContent = data.choices?.[0]?.message?.content || "{}";
-    let parsed = {};
-    try {
-      const m = rawContent.match(/\{[\s\S]*\}/);
-      parsed = JSON.parse(m ? m[0] : rawContent);
-    } catch {
-      console.error("[trelons] Balasan bukan JSON valid:", rawContent.slice(0, 200));
-    }
-
-    // Buang id yang nggak ada di katalog (jaga-jaga model ngarang)
-    const ids = Array.isArray(parsed.recommended_ids)
-      ? parsed.recommended_ids.map(Number).filter((id) => validIds.has(id))
-      : [];
-
     return res.status(200).json({
-      reply: parsed.reply || "Maaf, Trelons sedang memproses ulang permintaanmu.",
-      recommended_ids: ids
+      reply: "Maaf, Trelons sedang memproses ulang permintaanmu.",
+      recommended_ids: []
     });
   } catch (err) {
     console.error("[trelons] Gagal terhubung:", err);
