@@ -498,7 +498,7 @@ async function renderAdminStats() {
       .map(
         (log) => `
       <div class="log-item">
-        <span class="log-badge ${log.event_type}">${log.event_type}</span>
+        <span class="log-badge ${String(log.event_type).replace(/[^\w-]/g, "")}">${escapeHtml(log.event_type)}</span>
         <span class="log-detail">${escapeHtml(log.detail || "-")}</span>
         <span class="log-time">${new Date(log.created_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</span>
       </div>
