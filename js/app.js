@@ -94,6 +94,15 @@ function updateAuthUI() {
   renderRepositories();
 }
 
+// Stars disimpan sebagai teks ("78k+", "1.2k+", "950"), ubah ke angka buat diurutkan
+function parseStars(value) {
+  const s = String(value ?? "").toLowerCase().replace(/[,\s+]/g, "");
+  const m = s.match(/^(\d+(?:\.\d+)?)([km])?/);
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  return Math.round(m[2] === "m" ? n * 1e6 : m[2] === "k" ? n * 1e3 : n);
+}
+
 function renderRepositories() {
   const grid = document.getElementById("repoGrid");
   const filtered = state.repos.filter((repo) => {
@@ -103,13 +112,18 @@ function renderRepositories() {
       (repo.description || "").toLowerCase().includes(state.searchQuery) ||
       (repo.language || "").toLowerCase().includes(state.searchQuery);
 
-    if (state.activeCategory === "All") return matchesSearch;
+    if (state.activeCategory === "All" || state.activeCategory === "Top") return matchesSearch;
     if (state.activeCategory === "Pinned") {
       const isBookmarked = state.role === "admin" ? repo.is_pinned : state.userBookmarks.includes(repo.id);
       return matchesSearch && isBookmarked;
     }
     return matchesSearch && repo.category === state.activeCategory;
   });
+
+  // Kategori Teratas: urut dari star terbanyak ke terendah (berlaku untuk semua role)
+  if (state.activeCategory === "Top") {
+    filtered.sort((x, y) => parseStars(y.stars) - parseStars(x.stars));
+  }
 
   document.getElementById("repoCountLabel").textContent = `${filtered.length} Repositories`;
 
