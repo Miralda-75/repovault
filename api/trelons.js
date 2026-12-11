@@ -1,6 +1,9 @@
 // Env var tambahan untuk MODE OWNER (tambah repo dari GitHub lewat chat):
 //   SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_EMAIL  (verifikasi owner di server)
 //   GITHUB_TOKEN (opsional, token tanpa izin apa pun -> limit pencarian GitHub lebih besar)
+// Env var untuk PEMBATAS PEMAKAIAN chat (rate limit):
+//   SUPABASE_URL (sama seperti di atas) + SUPABASE_SERVICE_KEY (rahasia, HANYA di Vercel, jangan di js/config.js)
+//   Tabel + fungsi SQL-nya: trelons_usage / trelons_hit (lihat SQL yang dikirim terpisah)
 
 // [BARU] Failover antar model butuh waktu lebih lama dari default function Vercel.
 export const config = { maxDuration: 30 };
@@ -217,7 +220,12 @@ async function verifyOwner(token) {
     });
     if (!r.ok) return { owner: false, issue: "Sesi login owner tidak valid. Coba Sign Out lalu Sign In lagi." };
     const user = await r.json();
-    return { owner: String(user.email || "").toLowerCase() === adminEmail, issue: null };
+    return {
+      owner: String(user.email || "").toLowerCase() === adminEmail,
+      loggedIn: Boolean(user.id),
+      userId: user.id || null,
+      issue: null
+    };
   } catch (err) {
     console.error("[trelons] verifikasi owner gagal:", err);
     return { owner: false, issue: "Gagal memverifikasi sesi owner ke Supabase." };
@@ -421,6 +429,59 @@ async function buildAddRepos(apiKey, action, existingKeys) {
   return { candidates, requested: plan.count, note };
 }
 
+/* ================= [BARU] PEMBATAS PEMAKAIAN CHAT (rate limit) ================= */
+
+// Public (belum login) dikenali lewat IP, user login lewat id akunnya, owner tidak dibatasi.
+const LIMITS = {
+  guest: { max: 5, windowSec: 600, maxChars: 200 },
+  user: { max: 20, windowSec: 600, maxChars: 500 }
+};
+
+const limiterConfigured = () => Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY);
+
+function clientIp(req) {
+  const xf = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+  return (xf || String(req.headers?.["x-real-ip"] || "") || req.socket?.remoteAddress || "unknown").slice(0, 64);
+}
+
+const waitText = (sec) => (sec >= 90 ? `${Math.ceil(sec / 60)} menit` : `${Math.max(5, Math.ceil(sec))} detik`);
+
+// Catat 1 pemakaian + cek batas secara atomik lewat fungsi SQL trelons_hit.
+// Gagal tersambung -> ok:false (pemanggil memilih tetap melayani, supaya Trelons tidak ikut mati).
+async function hitLimiter(bucket, windowSec, max) {
+  const url = String(process.env.SUPABASE_URL).replace(/\/+$/, "");
+  const key = process.env.SUPABASE_SERVICE_KEY;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    // Key format lama (JWT, eyJ...) dikirim juga sebagai Bearer; key format baru (sb_secret_...) cukup lewat apikey
+    const headers = { "Content-Type": "application/json", apikey: key };
+    if (!key.startsWith("sb_")) headers.Authorization = `Bearer ${key}`;
+    const r = await fetch(`${url}/rest/v1/rpc/trelons_hit`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ p_bucket: bucket, p_window_seconds: windowSec, p_max: max }),
+      signal: ctrl.signal
+    });
+    if (!r.ok) {
+      console.error("[trelons] pembatas gagal:", r.status, (await r.text()).slice(0, 200));
+      return { ok: false };
+    }
+    const rows = await r.json();
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row || typeof row.allowed !== "boolean") {
+      console.error("[trelons] pembatas: format balasan tidak dikenali", JSON.stringify(rows).slice(0, 200));
+      return { ok: false };
+    }
+    return { ok: true, allowed: row.allowed, retryAfter: Number(row.retry_after) || 60 };
+  } catch (err) {
+    console.error("[trelons] pembatas error:", err.name === "AbortError" ? "timeout" : err.message);
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -456,11 +517,45 @@ export default async function handler(req, res) {
   // Cek owner di server (bukan percaya kiriman browser)
   let isOwner = false;
   let ownerIssue = null;
+  let loggedIn = false;
+  let userId = null;
   if (accessToken && typeof accessToken === "string") {
     const v = await verifyOwner(accessToken);
     isOwner = v.owner;
     ownerIssue = v.issue;
+    loggedIn = Boolean(v.loggedIn);
+    userId = v.userId || null;
   }
+
+  // [BARU] Pembatas pemakaian: panjang pesan lalu jumlah pesan per 10 menit (owner tidak dibatasi)
+  const tier = isOwner ? "owner" : loggedIn ? "user" : "guest";
+  const limit = LIMITS[tier]; // undefined untuk owner
+
+  if (limit && userMessage.length > limit.maxChars) {
+    return res.status(413).json({
+      error: `Pesan terlalu panjang (maksimal ${limit.maxChars} karakter${tier === "guest" ? " untuk tamu, Sign In untuk batas lebih besar" : ""}).`
+    });
+  }
+
+  let limiterNotice = null; // hanya ditampilkan ke owner
+  if (!limiterConfigured()) {
+    limiterNotice = "Pembatas chat belum aktif: isi SUPABASE_SERVICE_KEY di Vercel dan jalankan SQL tabel trelons_usage, lalu redeploy.";
+  } else {
+    const bucket = tier === "guest" ? `ip:${clientIp(req)}` : `uid:${userId || "owner"}`;
+    // Owner tetap dicatat (batas sangat tinggi) supaya salah setting kelihatan di chat owner
+    const hit = await hitLimiter(bucket, limit ? limit.windowSec : 600, limit ? limit.max : 100000);
+    if (!hit.ok) {
+      limiterNotice = "Pembatas chat gagal tersambung ke Supabase. Cek SQL trelons_usage/trelons_hit dan SUPABASE_SERVICE_KEY.";
+    } else if (!hit.allowed && limit) {
+      const who = tier === "guest" ? "tamu" : "akunmu";
+      return res.status(429).json({
+        error:
+          `Batas chat ${who} tercapai (${limit.max} pesan per ${limit.windowSec / 60} menit). Coba lagi sekitar ${waitText(hit.retryAfter)}` +
+          (tier === "guest" ? ", atau Sign In untuk jatah lebih banyak." : ".")
+      });
+    }
+  }
+  const ownerNotice = isOwner ? [ownerIssue, limiterNotice].filter(Boolean).join(" ") || null : ownerIssue;
 
   const ownerBlock = isOwner
     ? `
@@ -596,7 +691,7 @@ Kategori di vault: ${catSummary}
 
       console.log("[trelons] pakai model:", model);
       const out = { reply: parsed.reply, recommended_ids: ids };
-      if (ownerIssue) out.owner_issue = ownerIssue;
+      if (ownerNotice) out.owner_issue = ownerNotice;
 
       // Owner minta tambah repo dari GitHub -> kirim kandidat, browser owner yang menyimpannya
       if (isOwner && parsed.action?.type === "add_repos") {
@@ -639,7 +734,7 @@ Kategori di vault: ${catSummary}
     return res.status(200).json({
       reply: "Maaf, Trelons sedang memproses ulang permintaanmu.",
       recommended_ids: [],
-      ...(ownerIssue ? { owner_issue: ownerIssue } : {})
+      ...(ownerNotice ? { owner_issue: ownerNotice } : {})
     });
   } catch (err) {
     console.error("[trelons] Gagal terhubung:", err);
