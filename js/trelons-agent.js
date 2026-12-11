@@ -1,4 +1,9 @@
-export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
+// options (opsional, untuk mode Owner "tambah repo dari GitHub"):
+//   isOwner()         -> true kalau yang login adalah owner
+//   getAccessToken()  -> token sesi Supabase owner (diverifikasi di server)
+//   addRepo(payload)  -> simpan 1 repo ke Supabase (db.addRepo)
+//   refresh()         -> muat ulang daftar repo setelah selesai menambah
+export function initTrelonsAgent(getReposCallback, locateRepoCallback, options = {}) {
   const openBtn = document.getElementById("trelonsNavBtn");
   const closeBtn = document.getElementById("closeTrelonsBtn");
   const modal = document.getElementById("trelonsModal");
@@ -6,6 +11,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
   const input = document.getElementById("trelonsInput");
   const chatBox = document.getElementById("trelonsChatBox");
   const chatHistory = [];
+  let busy = false;
 
   if (!openBtn || !modal) return;
 
@@ -29,8 +35,10 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || busy) return;
 
+    busy = true;
+    input.disabled = true;
     appendMessage("user", text);
     input.value = "";
 
@@ -49,10 +57,17 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
     }));
 
     try {
+      // Owner: kirim token sesi supaya server bisa memverifikasi (mode tambah repo)
+      const owner = options.isOwner ? options.isOwner() : false;
+      const accessToken = owner && options.getAccessToken ? await options.getAccessToken() : null;
+      if (owner && !accessToken) {
+        appendMessage("agent", "⚠️ Sesi login owner nggak terbaca, jadi fitur tambah repo belum aktif. Coba Sign Out lalu Sign In lagi.");
+      }
+
       const res = await fetch("/api/trelons", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userMessage: text, reposContext, chatHistory })
+        body: JSON.stringify({ userMessage: text, reposContext, chatHistory, accessToken })
       });
 
       const data = await res.json();
@@ -63,18 +78,93 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
         return;
       }
 
+      if (data.owner_issue && owner) {
+        appendMessage("agent", `⚠️ ${data.owner_issue}`);
+      }
+
+      // Owner minta tambah repo dari GitHub
+      if (data.add_repos) {
+        const summary = await handleAddRepos(data);
+        chatHistory.push({ role: "user", content: text });
+        chatHistory.push({ role: "assistant", content: summary || data.reply });
+        return;
+      }
+
       chatHistory.push({ role: "user", content: text });
       chatHistory.push({ role: "assistant", content: data.reply });
 
-      const matchedRepos = allRepos.filter((r) => data.recommended_ids.includes(r.id));
-      appendMessage("agent", data.reply, matchedRepos, locateRepoCallback, () => {
-        modal.classList.add("hidden");
-      });
+      const matchedRepos = allRepos.filter((r) => (data.recommended_ids || []).includes(r.id));
+      appendMessage("agent", data.reply, matchedRepos, locateRepoCallback, closeModal);
     } catch (err) {
       removeLoading(loadingId);
       appendMessage("agent", "⚠️ Koneksi ke Trelons terputus. Pastikan sudah deploy di Vercel.");
+    } finally {
+      busy = false;
+      input.disabled = false;
+      input.focus();
     }
   });
+
+  const closeModal = () => modal.classList.add("hidden");
+
+  // Simpan kandidat dari GitHub ke vault lewat db.addRepo (sama seperti form Add Repo).
+  // Mengembalikan teks ringkasan buat riwayat chat.
+  async function handleAddRepos(data) {
+    const { candidates = [], note = "" } = data.add_repos;
+    appendMessage("agent", data.reply);
+
+    if (candidates.length === 0) {
+      const msg = "Nggak ada repo baru yang cocok dengan permintaan itu, atau semuanya sudah ada di vault." + (note ? " " + note : "");
+      appendMessage("agent", msg);
+      return msg;
+    }
+    if (!options.addRepo) {
+      const msg = "⚠️ Fitur simpan repo belum disambungkan di app.js.";
+      appendMessage("agent", msg);
+      return msg;
+    }
+
+    const progressId = appendLoading(`Menambahkan ${candidates.length} repo ke vault...`);
+    const added = [];
+    const failed = [];
+
+    for (const c of candidates) {
+      try {
+        await options.addRepo(c);
+        added.push(c);
+      } catch (err) {
+        failed.push({ repo: c, message: err && err.message ? err.message : "gagal menyimpan" });
+      }
+    }
+
+    try {
+      if (options.refresh) await options.refresh();
+    } catch (err) {
+      console.error(err);
+    }
+    removeLoading(progressId);
+
+    // Cocokkan repo yang baru masuk (sudah punya id dari database) lewat URL
+    const norm = (u) => String(u || "").toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+    const byUrl = new Map(getReposCallback().map((r) => [norm(r.url), r]));
+    const matched = added.map((c) => byUrl.get(norm(c.url))).filter(Boolean);
+
+    if (added.length === 0) {
+      const msg = `⚠️ Semua ${failed.length} repo gagal disimpan: ${failed[0].message}`;
+      appendMessage("agent", msg);
+      return msg;
+    }
+
+    let summary = `Perintah selesai. ${added.length} repo baru sudah masuk ke vault:`;
+    if (failed.length > 0) {
+      summary += ` (${failed.length} gagal disimpan: ${failed[0].message})`;
+    }
+    appendMessage("agent", summary, matched, locateRepoCallback, closeModal);
+    if (note) appendMessage("agent", note);
+
+    const names = added.map((c) => `${c.owner}/${c.name}`).join(", ");
+    return `${summary} ${names}`;
+  }
 
   function formatAgentReply(rawText) {
     let safe = escapeHtml(rawText || "");
@@ -139,12 +229,12 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback) {
     chatBox.scrollTop = chatBox.scrollHeight;
   }
 
-  function appendLoading() {
+  function appendLoading(text = "Trelons sedang memindai brankas...") {
     const id = "loading_" + Date.now();
     const div = document.createElement("div");
     div.id = id;
     div.className = "trelons-msg agent";
-    div.innerHTML = `<div class="trelons-bubble typing">Trelons sedang memindai brankas...</div>`;
+    div.innerHTML = `<div class="trelons-bubble typing">${escapeHtml(text)}</div>`;
     chatBox.appendChild(div);
     chatBox.scrollTop = chatBox.scrollHeight;
     return id;
