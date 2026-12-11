@@ -258,7 +258,7 @@ function formatStars(count) {
   return String(count);
 }
 
-async function searchGitHub({ keywords, language, topic, days, minStars }, perPage) {
+async function searchGitHub({ keywords, language, topic, days, minStars }, perPage, page = 1) {
   const parts = [];
   if (keywords) parts.push(keywords);
   if (language) parts.push(language.includes(" ") ? `language:"${language}"` : `language:${language}`);
@@ -276,7 +276,7 @@ async function searchGitHub({ keywords, language, topic, days, minStars }, perPa
   if (process.env.GITHUB_TOKEN) headers["Authorization"] = `Bearer ${process.env.GITHUB_TOKEN}`;
 
   const res = await fetch(
-    `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${perPage}`,
+    `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${perPage}&page=${page}`,
     { headers }
   );
 
@@ -294,6 +294,7 @@ async function searchGitHub({ keywords, language, topic, days, minStars }, perPa
     throw e;
   }
   const data = await res.json();
+  console.log("[trelons] GitHub q:", q, "page", page, "-> hasil:", (data.items || []).length);
   return data.items || [];
 }
 
@@ -356,17 +357,34 @@ Balas JSON valid saja: {"items":[{"i":0,"category":"Dev Tools"}]} dengan "i" = n
 
 async function buildAddRepos(apiKey, action, existingKeys) {
   const plan = normalizeAction(action);
-  const perPage = Math.min(100, plan.count * 4);
+  console.log("[trelons] add_repos plan:", JSON.stringify(plan));
 
-  const pick = (items) =>
-    items.filter((r) => !existingKeys.has(`${r.owner.login}/${r.name}`.toLowerCase()));
-
+  // [UBAH] Dulu hanya 1 halaman (count x 4 repo teratas). Kalau repo-repo teratas sudah ada di vault,
+  // hasilnya kosong. Sekarang lanjut ke halaman berikutnya (maks 3 halaman) sampai cukup repo baru.
   let widened = false;
-  let fresh = pick(await searchGitHub(plan, perPage));
+  let found = 0;
+  const fresh = [];
+  const seen = new Set();
+
+  const collect = async (criteria) => {
+    for (let page = 1; page <= 3 && fresh.length < plan.count; page++) {
+      const items = await searchGitHub(criteria, 100, page);
+      found += items.length;
+      for (const r of items) {
+        const key = `${r.owner.login}/${r.name}`.toLowerCase();
+        if (existingKeys.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        fresh.push(r);
+      }
+      if (items.length < 100) break;
+    }
+  };
+
+  await collect(plan);
 
   // Kurang dari yang diminta? lebarkan periode sekali (4x lebih lama, maks 1 tahun)
   if (fresh.length < plan.count && plan.days && plan.days < 365) {
-    fresh = pick(await searchGitHub({ ...plan, days: Math.min(plan.days * 4, 365) }, perPage));
+    await collect({ ...plan, days: Math.min(plan.days * 4, 365) });
     widened = true;
   }
 
@@ -392,8 +410,13 @@ async function buildAddRepos(apiKey, action, existingKeys) {
       (widened ? " (periode dilebarkan karena hasilnya kurang)" : "") +
       ". GitHub tidak punya API trending resmi, jadi ini perkiraan terdekat.";
   } else {
-    note = "Kriteria: bintang terbanyak sesuai kata kunci yang diminta.";
+    note =
+      "Kriteria: bintang terbanyak sesuai kata kunci yang diminta" +
+      (plan.minStars ? ` (minimal ${plan.minStars} bintang)` : "") +
+      ".";
   }
+  // [BARU] Biar kelihatan kenapa hasilnya kosong: GitHub tidak menemukan, atau semuanya sudah ada di vault
+  note += ` GitHub mengembalikan ${found} repo, ${found - fresh.length} di antaranya sudah ada di vault.`;
 
   return { candidates, requested: plan.count, note };
 }
