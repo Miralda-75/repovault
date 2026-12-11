@@ -2,38 +2,196 @@
 //   SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_EMAIL  (verifikasi owner di server)
 //   GITHUB_TOKEN (opsional, token tanpa izin apa pun -> limit pencarian GitHub lebih besar)
 
-// Model dicoba berurutan. Bisa dipaksa lewat env var GROQ_MODEL di Vercel.
-// (llama-3.3-70b-versatile sudah nggak tersedia di akun lu, jadi dilepas)
-const MODELS = [
+// [BARU] Failover antar model butuh waktu lebih lama dari default function Vercel.
+export const config = { maxDuration: 30 };
+
+// [UBAH] Model dicoba berurutan. Bisa dipaksa lewat env var GROQ_MODEL di Vercel.
+// Daftar dirapikan ke model yang masih aktif di tier gratis Groq (kuota tiap model terpisah).
+// Dibuang karena sudah pensiun / keluar dari tier gratis: gemma2-9b-it, llama-3.1-8b-instant,
+// llama-3.3-70b-versatile, qwen/qwen3-32b.
+// Cek daftar aktif akunmu kapan saja: GET https://api.groq.com/openai/v1/models
+const MODELS = [...new Set([
   process.env.GROQ_MODEL,
   "openai/gpt-oss-20b",
-  "llama-3.1-8b-instant",
   "openai/gpt-oss-120b",
-  "qwen/qwen3-32b",
-  "qwen/qwen3.8-27b",
-  "gemma2-9b-it"
-].filter(Boolean);
+  "qwen/qwen3.8-27b"
+].filter(Boolean))];
 
-async function callGroq(apiKey, model, messages, useJsonMode) {
+// [BARU] Budget token. Free tier ±8K TPM per model dan Groq menghitung (input + max_tokens) di muka.
+const MAX_INPUT_TOKENS = 3000;
+const MAX_CANDIDATES = 12;
+const estTokens = (s) => Math.ceil(String(s || "").length / 3);
+const stripThink = (s) => String(s || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+
+// [UBAH] callGroq: max_tokens 1000 -> 800, timeout, error jaringan tidak melempar exception,
+// dan parameter ke-5 (withExtras) untuk varian request yang lebih polos.
+async function callGroq(apiKey, model, messages, useJsonMode, withExtras = true) {
   const body = {
     model,
     messages,
     temperature: 0.4,
-    max_tokens: 1000
+    max_tokens: 800
   };
-  if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "low";
+  if (withExtras && model.startsWith("openai/gpt-oss")) {
+    body.reasoning_effort = "low";
+    body.include_reasoning = false;
+  }
   if (useJsonMode) body.response_format = { type: "json_object" };
 
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`
-    },
-    body: JSON.stringify(body)
-  });
-  const data = await response.json().catch(() => ({}));
-  return { response, data };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    const data = await response.json().catch(() => ({}));
+    return { response, data };
+  } catch (err) {
+    return {
+      response: { ok: false, status: 0, headers: new Headers() },
+      data: { error: { message: err.name === "AbortError" ? "timeout" : String(err.message || err) } }
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ================= [BARU] FAILOVER MULUS: cooldown, klasifikasi error, varian request ================= */
+
+// Model yang baru gagal di-skip sementara (berlaku selama instance Vercel masih hangat)
+const cooldown = new Map();
+
+function waitFromMessage(msg) {
+  const m = /try again in ([\dhms.]+)/i.exec(msg || "");
+  if (!m) return null;
+  let sec = 0;
+  const re = /(\d+(?:\.\d+)?)(h|ms|m|s)/g;
+  let x;
+  while ((x = re.exec(m[1]))) {
+    const v = parseFloat(x[1]);
+    sec += x[2] === "h" ? v * 3600 : x[2] === "m" ? v * 60 : x[2] === "ms" ? v / 1000 : v;
+  }
+  return sec || null;
+}
+
+function modelOrder() {
+  const now = Date.now();
+  const ready = MODELS.filter((m) => (cooldown.get(m) || 0) <= now);
+  if (ready.length) return ready;
+  // Semua sedang cooldown: coba satu yang paling cepat pulih
+  return [...MODELS].sort((a, b) => (cooldown.get(a) || 0) - (cooldown.get(b) || 0)).slice(0, 1);
+}
+
+// Catat penyebab gagal PER MODEL (tidak saling menimpa) + set cooldown
+function describeFailure(model, response, data) {
+  const status = response?.status || 0;
+  const message = String(data?.error?.message || "").replace(/\s+/g, " ").slice(0, 300);
+  const msg = message.toLowerCase();
+  const ra = parseFloat(response?.headers?.get?.("retry-after"));
+
+  let type = "other";
+  let cool = 0;
+  if (status === 401) {
+    type = "auth";
+  } else if (
+    status === 404 ||
+    data?.error?.code === "model_not_found" ||
+    /decommission|does not exist|no longer supported|deprecat/.test(msg)
+  ) {
+    type = "model_gone"; cool = 1800;
+  } else if (status === 403) {
+    type = "model_blocked"; cool = 1800;
+  } else if (status === 413) {
+    type = "too_large"; cool = 10;
+  } else if (status === 429) {
+    type = "rate_limit";
+    const w = Number.isFinite(ra) ? ra : (waitFromMessage(message) ?? 30);
+    cool = Math.min(Math.max(Math.ceil(w), 5), 3600);
+  } else if (status === 0 || status >= 500) {
+    type = "server"; cool = 15;
+  }
+  if (cool) cooldown.set(model, Date.now() + cool * 1000);
+  return { model, status, type, cool, message };
+}
+
+// Satu model, tiga varian: (1) json_object + extras, (2) tanpa response_format, (3) polos.
+// Lanjut ke varian berikutnya HANYA jika Groq membalas HTTP 400.
+async function requestModel(apiKey, model, messages) {
+  const variants = [
+    { json: true, extras: true },
+    { json: false, extras: true },
+    { json: false, extras: false }
+  ];
+  let result;
+  let salvage = null;
+  for (const v of variants) {
+    result = await callGroq(apiKey, model, messages, v.json, v.extras);
+    if (result.response.ok || result.response.status !== 400) return result;
+    // json_validate_failed: isi generasi yang gagal validasi masih bisa dipakai
+    salvage = result.data?.error?.failed_generation || salvage;
+  }
+  if (salvage) {
+    return { response: { ok: true, status: 200 }, data: { choices: [{ message: { content: salvage } }] } };
+  }
+  return result;
+}
+
+/* ================= [BARU] HEMAT TOKEN: kirim hanya repo yang relevan, format ringkas ================= */
+
+const STOP = new Set([
+  "yang", "dan", "atau", "untuk", "dengan", "dari", "ini", "itu", "ada", "apa", "apakah", "bisa", "tolong",
+  "mau", "ingin", "cari", "carikan", "berikan", "kasih", "minta", "saya", "aku", "kamu", "dong", "nih", "deh",
+  "the", "and", "for", "with", "you", "can", "please", "repo", "repository", "rekomendasi", "rekomendasikan",
+  "buat", "di", "ke", "halo", "hai", "hi", "hello"
+]);
+// Kategori di DB berbahasa Inggris, user/tombol cepat berbahasa Indonesia
+const ALIAS = {
+  komponen: "components", gratis: "free", belajar: "learning", pelajari: "learning",
+  alat: "tools", perkakas: "tools", tampilan: "ui", desain: "design"
+};
+
+const tokenize = (s) =>
+  String(s || "").toLowerCase().split(/[^a-z0-9#+.]+/).filter((w) => w.length >= 2 && !STOP.has(w));
+
+const tokHit = (arr, t) =>
+  arr.some((w) => w === t || (t.length >= 3 && w.length >= 3 && (w.startsWith(t) || t.startsWith(w))));
+
+function pickCatalog(catalog, queryText, max) {
+  const q = new Set();
+  tokenize(queryText).forEach((t) => { q.add(t); if (ALIAS[t]) q.add(ALIAS[t]); });
+
+  const scored = catalog
+    .map((r) => {
+      const name = tokenize(`${r.name} ${r.owner}`);
+      const meta = tokenize(`${r.category} ${r.language}`);
+      const text = tokenize(`${r.description} ${r.notes}`);
+      let s = 0;
+      q.forEach((t) => {
+        if (tokHit(name, t)) s += 3;
+        if (tokHit(meta, t)) s += 2;
+        if (tokHit(text, t)) s += 1;
+      });
+      return { r, s };
+    })
+    .sort((a, b) => b.s - a.s);
+
+  const matched = scored.filter((x) => x.s > 0);
+  const list = matched.length ? matched.slice(0, max) : scored.slice(0, Math.min(6, max));
+  return list.map((x) => x.r);
+}
+
+const cell = (s, n) => String(s ?? "").replace(/\s+/g, " ").replace(/\|/g, "/").trim().slice(0, n);
+
+function categorySummary(catalog) {
+  const counts = {};
+  catalog.forEach((r) => { if (r.category) counts[r.category] = (counts[r.category] || 0) + 1; });
+  return Object.entries(counts).map(([k, v]) => `${k}(${v})`).join(", ").slice(0, 300);
 }
 
 /* ================= MODE OWNER: tambah repo dari GitHub ================= */
@@ -140,28 +298,21 @@ async function searchGitHub({ keywords, language, topic, days, minStars }, perPa
 }
 
 // Panggil Groq untuk tugas kecil (hasil JSON) dengan fallback antar model; null kalau semua gagal
+// [UBAH] memakai requestModel/modelOrder (varian request + cooldown) menggantikan loop attempt lama
 async function groqJson(apiKey, messages) {
-  for (const model of MODELS) {
-    let useJson = true;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const { response, data } = await callGroq(apiKey, model, messages, useJson);
-      if (response.ok) {
-        const raw = data.choices?.[0]?.message?.content || "";
-        try {
-          const m = raw.match(/\{[\s\S]*\}/);
-          return JSON.parse(m ? m[0] : raw);
-        } catch {
-          break; // bukan JSON -> coba model berikutnya
-        }
+  for (const model of modelOrder()) {
+    const { response, data } = await requestModel(apiKey, model, messages);
+    if (response.ok) {
+      const raw = stripThink(data.choices?.[0]?.message?.content || "");
+      try {
+        const m = raw.match(/\{[\s\S]*\}/);
+        return JSON.parse(m ? m[0] : raw);
+      } catch {
+        continue; // bukan JSON -> coba model berikutnya
       }
-      const msg = (data?.error?.message || "").toLowerCase();
-      if (response.status === 400 && useJson && (msg.includes("json") || msg.includes("response_format"))) {
-        useJson = false;
-        continue;
-      }
-      if (response.status === 401) return null;
-      break;
     }
+    const info = describeFailure(model, response, data);
+    if (info.type === "auth") return null;
   }
   return null;
 }
@@ -304,7 +455,10 @@ export default async function handler(req, res) {
 `
     : "";
 
-  const systemPrompt = `
+  // [UBAH] Prompt dibungkus fungsi supaya daftar repo (kandidat) bisa dipangkas sesuai budget token.
+  // Isi aturan prompt TIDAK diubah; hanya bagian DATA_REPO_VAULT di bawah yang formatnya diringkas.
+  const catSummary = categorySummary(catalog);
+  const buildSystemPrompt = (picked) => `
 Kamu adalah Trelons, AI Assistant & Curator Agent resmi dari webapp RepoVault (Curated Developer Resource Hub).
 Gaya bicaramu: ramah, asik diajak diskusi, teknis namun ringkas, dan tidak bertele-tele.
 
@@ -332,47 +486,58 @@ ATURAN KETAT (DETEKSI NIAT USER):
 - Pisahkan kalimat pembuka dan setiap poin rekomendasi dengan baris baru ganda (\\n\\n) agar rapi dan tidak menumpuk dalam satu paragraf.
 
 ${ownerBlock}
-DATA_REPO_VAULT:
-${JSON.stringify(catalog)}
+DATA_REPO_VAULT (${picked.length} kandidat paling relevan dari total ${catalog.length} repo; format per baris: id|nama|owner|kategori|bahasa|deskripsi|catatan):
+${picked.map((r) => [r.id, cell(r.name, 60), cell(r.owner, 40), cell(r.category, 30), cell(r.language, 20), cell(r.description, 110), cell(r.notes, 80)].join("|")).join("\n")}
+Kategori di vault: ${catSummary}
 `;
 
-  const historyMessages = (Array.isArray(chatHistory) ? chatHistory : [])
+  // [UBAH] error bubble ("⚠️ ...") tidak ikut dikirim sebagai riwayat
+  let historyMessages = (Array.isArray(chatHistory) ? chatHistory : [])
     .slice(-4)
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .filter((m) => !m.content.trim().startsWith("⚠️"))
     .map((m) => ({ role: m.role, content: cut(m.content, 350) }));
 
-  const messages = [
-    { role: "system", content: systemPrompt },
-    ...historyMessages,
-    { role: "user", content: userMessage }
+  // [BARU] Pilih kandidat berdasarkan pesan user + pesan user sebelumnya (supaya follow-up tetap nyambung)
+  const lastUserMsg = [...historyMessages].reverse().find((m) => m.role === "user")?.content || "";
+  const queryText = `${userMessage} ${lastUserMsg}`;
+
+  // [UBAH] "json" ditulis eksplisit di pesan user (syarat response_format: json_object di Groq)
+  const assemble = (count, hist) => [
+    { role: "system", content: buildSystemPrompt(pickCatalog(catalog, queryText, count)) },
+    ...hist,
+    { role: "user", content: `${userMessage}\n\n(Balas hanya dengan JSON valid sesuai format di atas.)` }
   ];
 
-  try {
-    let response, data;
-    for (const model of MODELS) {
-      let useJson = true;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        ({ response, data } = await callGroq(apiKey, model, messages, useJson));
-        if (response.ok) break;
+  // [BARU] Pangkas riwayat lalu jumlah kandidat sampai muat budget token
+  let pickCount = MAX_CANDIDATES;
+  let messages = assemble(pickCount, historyMessages);
+  const totalTokens = () => messages.reduce((n, m) => n + estTokens(m.content), 0);
+  while (totalTokens() > MAX_INPUT_TOKENS && (historyMessages.length > 2 || pickCount > 4)) {
+    if (historyMessages.length > 2) historyMessages = historyMessages.slice(1);
+    else pickCount -= 2;
+    messages = assemble(pickCount, historyMessages);
+  }
 
-        const msg = (data?.error?.message || "").toLowerCase();
-        // Mode JSON nggak didukung model ini -> ulangi tanpa response_format
-        if (response.status === 400 && useJson && (msg.includes("json") || msg.includes("response_format"))) {
-          useJson = false;
-          continue;
-        }
-        break;
-      }
+  try {
+    // [UBAH] Failover: error dicatat PER MODEL supaya error asli tidak tertimpa model cadangan terakhir
+    const errors = [];
+
+    for (const model of modelOrder()) {
+      const { response, data } = await requestModel(apiKey, model, messages);
 
       if (!response.ok) {
-        if (response.status === 401) break; // error autentikasi (401) -> langsung tampilkan
-        console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, response.status);
+        const info = describeFailure(model, response, data);
+        errors.push(info);
+        console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, info.status, info.type, info.message);
+        if (info.type === "auth") break; // error autentikasi (401) -> semua model pakai key yang sama
         continue;
       }
 
-      const rawContent = data.choices?.[0]?.message?.content || "";
+      const rawContent = stripThink(data.choices?.[0]?.message?.content || "");
       if (!rawContent.trim()) {
         console.warn("[trelons] model mengembalikan jawaban kosong, pindah ke model berikutnya:", model);
+        errors.push({ model, status: 200, type: "empty", message: `finish_reason=${data.choices?.[0]?.finish_reason}` });
         continue;
       }
 
@@ -386,6 +551,7 @@ ${JSON.stringify(catalog)}
           parsed = { reply: cleanedText, recommended_ids: [] };
         } else {
           console.error("[trelons] Balasan bukan JSON valid, pindah ke model berikutnya:", model, rawContent.slice(0, 200));
+          errors.push({ model, status: 200, type: "bad_json", message: rawContent.slice(0, 120) });
           continue;
         }
       }
@@ -396,6 +562,7 @@ ${JSON.stringify(catalog)}
 
       if (!parsed.reply || typeof parsed.reply !== "string") {
         console.warn("[trelons] field reply kosong, pindah ke model berikutnya:", model);
+        errors.push({ model, status: 200, type: "empty_reply", message: "" });
         continue;
       }
 
@@ -421,17 +588,29 @@ ${JSON.stringify(catalog)}
       return res.status(200).json(out);
     }
 
-    // Error dari Groq jangan ditelan: tampilkan penyebab aslinya jika SEMUA model gagal
-    if (!response?.ok) {
-      const detail = data?.error?.message || `status ${response?.status || 500}`;
-      console.error("[trelons] Groq error", response?.status, detail);
+    // [UBAH] Semua model gagal: catat detail per model (lihat Vercel > Logs) dan tampilkan PENYEBAB UTAMA,
+    // bukan error milik model cadangan paling akhir.
+    console.error("[trelons] semua model gagal:", JSON.stringify(errors));
 
-      let friendly = "Groq menolak permintaan: " + detail;
-      if (response?.status === 401) friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
-      else if (response?.status === 429) friendly = "Limit Groq tercapai di semua model. Tunggu sebentar lalu coba lagi.";
-      else if (response?.status === 413) friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
+    if (errors.length > 0) {
+      const has = (t) => errors.some((e) => e.type === t);
+      let friendly;
+      if (has("auth")) {
+        friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
+      } else if (has("rate_limit")) {
+        const wait = Math.min(...errors.filter((e) => e.type === "rate_limit").map((e) => e.cool));
+        const waitTxt = wait >= 90 ? `±${Math.ceil(wait / 60)} menit` : `±${Math.max(5, wait)} detik`;
+        friendly = `Limit Groq tercapai di semua model aktif. Coba lagi sekitar ${waitTxt}.`;
+      } else if (errors.every((e) => e.type === "too_large")) {
+        friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
+      } else {
+        const main = errors.find((e) => e.type !== "model_gone") || errors[0];
+        friendly = `Groq menolak permintaan (${main.model}): ${main.message || "status " + main.status}`;
+      }
 
-      return res.status(502).json({ error: friendly });
+      const body = { error: friendly };
+      if (process.env.TRELONS_DEBUG === "1") body.debug = errors; // aktifkan sementara saat debugging
+      return res.status(502).json(body);
     }
 
     return res.status(200).json({
