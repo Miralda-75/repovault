@@ -22,7 +22,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   initTrelonsAgent(
     () => state.repos,
-    (repoId) => locateRepoInVault(repoId)
+    (repoId) => locateRepoInVault(repoId),
+    {
+      // Mode Owner: Trelons bisa nambah repo dari GitHub ke vault
+      isOwner: () => state.role === "admin",
+      getAccessToken: async () => {
+        const session = await db.getCurrentSession();
+        return session?.access_token || null;
+      },
+      addRepo: (payload) => db.addRepo(payload),
+      refresh: () => loadRepositories()
+    }
   );
 
   await loadRepositories();
