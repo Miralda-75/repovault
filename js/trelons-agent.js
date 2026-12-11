@@ -1,6 +1,6 @@
-// options (opsional, untuk mode Owner "tambah repo dari GitHub"):
+// options (opsional, untuk mode Owner "tambah repo dari GitHub" & verifikasi login user):
 //   isOwner()         -> true kalau yang login adalah owner
-//   getAccessToken()  -> token sesi Supabase owner (diverifikasi di server)
+//   getAccessToken()  -> token sesi Supabase user yang login (diverifikasi di server)
 //   addRepo(payload)  -> simpan 1 repo ke Supabase (db.addRepo)
 //   refresh()         -> muat ulang daftar repo setelah selesai menambah
 export function initTrelonsAgent(getReposCallback, locateRepoCallback, options = {}) {
@@ -57,9 +57,9 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
     }));
 
     try {
-      // Owner: kirim token sesi supaya server bisa memverifikasi (mode tambah repo)
+      // Kirim token sesi untuk semua user yang login (agar dapat jatah 20 pesan & verifikasi owner)
       const owner = options.isOwner ? options.isOwner() : false;
-      const accessToken = owner && options.getAccessToken ? await options.getAccessToken() : null;
+      const accessToken = options.getAccessToken ? await options.getAccessToken() : null;
       if (owner && !accessToken) {
         appendMessage("agent", "⚠️ Sesi login owner nggak terbaca, jadi fitur tambah repo belum aktif. Coba Sign Out lalu Sign In lagi.");
       }
