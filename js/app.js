@@ -3,6 +3,9 @@ import { db } from "./supabase-client.js";
 import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
 
+// Jumlah repo yang ditampilkan sekali muncul (tombol "Lihat lebih" menambah sebanyak ini)
+const PAGE_SIZE = 50;
+
 // State Aplikasi
 let state = {
   repos: [],
@@ -12,8 +15,12 @@ let state = {
   userEmail: null,
   isAdminView: false,
   editingRepoId: null,
+  visibleCount: PAGE_SIZE,
   userBookmarks: JSON.parse(localStorage.getItem("rv_user_bookmarks") || "[]")
 };
+
+let searchTimer = null; // penunda pencarian (debounce)
+let currentFiltered = []; // hasil filter terakhir, dipakai tombol "Lihat lebih"
 
 // Inisialisasi saat halaman dimuat
 document.addEventListener("DOMContentLoaded", async () => {
@@ -57,6 +64,7 @@ function checkSavedAuth() {
 async function loadRepositories() {
   const grid = document.getElementById("repoGrid");
   grid.innerHTML = `<div class="loading-state">Memuat brankas dari cloud...</div>`;
+  ensureLoadMoreWrap().classList.add("hidden");
   try {
     state.repos = await db.getAllRepos();
     renderRepositories();
@@ -91,7 +99,7 @@ function updateAuthUI() {
     roleBadge.className = "role-badge guest";
     brandTrigger.title = "RepoVault";
   }
-  renderRepositories();
+  if (state.repos.length) renderRepositories();
 }
 
 // Stars disimpan sebagai teks ("78k+", "1.2k+", "950"), ubah ke angka buat diurutkan
@@ -103,14 +111,21 @@ function parseStars(value) {
   return Math.round(m[2] === "m" ? n * 1e6 : m[2] === "k" ? n * 1e3 : n);
 }
 
-function renderRepositories() {
-  const grid = document.getElementById("repoGrid");
+// Teks pencarian tiap repo dihitung sekali lalu disimpan (ikut hilang bersama datanya)
+const hayCache = new WeakMap();
+function searchHay(repo) {
+  let hay = hayCache.get(repo);
+  if (hay === undefined) {
+    hay = [repo.name, repo.owner, repo.description || "", repo.language || ""].join("\n").toLowerCase();
+    hayCache.set(repo, hay);
+  }
+  return hay;
+}
+
+function getFilteredRepos() {
+  const q = state.searchQuery;
   const filtered = state.repos.filter((repo) => {
-    const matchesSearch =
-      repo.name.toLowerCase().includes(state.searchQuery) ||
-      repo.owner.toLowerCase().includes(state.searchQuery) ||
-      (repo.description || "").toLowerCase().includes(state.searchQuery) ||
-      (repo.language || "").toLowerCase().includes(state.searchQuery);
+    const matchesSearch = !q || searchHay(repo).includes(q);
 
     if (state.activeCategory === "All" || state.activeCategory === "Top") return matchesSearch;
     if (state.activeCategory === "Pinned") {
@@ -122,22 +137,19 @@ function renderRepositories() {
 
   // Kategori Teratas: urut dari star terbanyak ke terendah (berlaku untuk semua role)
   if (state.activeCategory === "Top") {
-    filtered.sort((x, y) => parseStars(y.stars) - parseStars(x.stars));
+    return filtered
+      .map((repo) => ({ repo, score: parseStars(repo.stars) }))
+      .sort((x, y) => y.score - x.score)
+      .map((x) => x.repo);
   }
+  return filtered;
+}
 
-  document.getElementById("repoCountLabel").textContent = `${filtered.length} Repositories`;
+function repoCardHtml(repo) {
+  const isPinned = state.role === "admin" ? repo.is_pinned : state.userBookmarks.includes(repo.id);
+  const cloneCmd = `git clone ${repo.url}.git`;
 
-  if (filtered.length === 0) {
-    grid.innerHTML = `<div class="empty-state">Tidak ada repository yang cocok di kategori ini.</div>`;
-    return;
-  }
-
-  grid.innerHTML = filtered
-    .map((repo) => {
-      const isPinned = state.role === "admin" ? repo.is_pinned : state.userBookmarks.includes(repo.id);
-      const cloneCmd = `git clone ${repo.url}.git`;
-
-      return `
+  return `
       <article class="repo-card" data-id="${repo.id}">
         <div class="card-top">
           <span class="category-pill">${escapeHtml(repo.category)}</span>
@@ -171,8 +183,58 @@ function renderRepositories() {
         </div>
       </article>
     `;
-    })
-    .join("");
+}
+
+// Tombol "Lihat lebih" dibuat lewat JS (tidak perlu ubah index.html), diletakkan tepat di bawah daftar repo
+function ensureLoadMoreWrap() {
+  let wrap = document.getElementById("loadMoreWrap");
+  if (!wrap) {
+    wrap = document.createElement("div");
+    wrap.id = "loadMoreWrap";
+    wrap.className = "load-more-wrap hidden";
+    wrap.innerHTML = `<button type="button" class="btn btn-ghost">Lihat lebih <span class="load-more-count"></span></button>`;
+    wrap.querySelector("button").addEventListener("click", loadMoreRepos);
+    document.getElementById("repoGrid").insertAdjacentElement("afterend", wrap);
+  }
+  return wrap;
+}
+
+// Perbarui label jumlah + tombol "Lihat lebih" sesuai isi daftar saat ini
+function updateListMeta() {
+  const total = currentFiltered.length;
+  const shown = Math.min(state.visibleCount, total);
+  const remaining = total - shown;
+
+  document.getElementById("repoCountLabel").textContent =
+    remaining > 0 ? `Menampilkan ${shown} dari ${total}` : `${total} Repositories`;
+
+  const wrap = ensureLoadMoreWrap();
+  wrap.classList.toggle("hidden", remaining <= 0);
+  if (remaining > 0) wrap.querySelector(".load-more-count").textContent = `(${remaining} lagi)`;
+}
+
+function renderRepositories() {
+  const grid = document.getElementById("repoGrid");
+  currentFiltered = getFilteredRepos();
+
+  if (currentFiltered.length === 0) {
+    grid.innerHTML = `<div class="empty-state">Tidak ada repository yang cocok di kategori ini.</div>`;
+    updateListMeta();
+    return;
+  }
+
+  grid.innerHTML = currentFiltered.slice(0, state.visibleCount).map(repoCardHtml).join("");
+  updateListMeta();
+}
+
+// Tambah PAGE_SIZE repo berikutnya tanpa menggambar ulang yang sudah tampil
+function loadMoreRepos() {
+  const from = state.visibleCount;
+  state.visibleCount = from + PAGE_SIZE;
+  document
+    .getElementById("repoGrid")
+    .insertAdjacentHTML("beforeend", currentFiltered.slice(from, state.visibleCount).map(repoCardHtml).join(""));
+  updateListMeta();
 }
 
 window.copyCloneCmd = async (btn, id, cmd, currentCount) => {
@@ -246,12 +308,18 @@ function locateRepoInVault(repoId) {
     state.isAdminView = false;
     toggleAdminDashboard(false);
   }
+  clearTimeout(searchTimer);
   state.activeCategory = "All";
   state.searchQuery = "";
   document.getElementById("searchInput").value = "";
   document.querySelectorAll(".filter-pill").forEach((b) => {
     b.classList.toggle("active", b.dataset.category === "All");
   });
+
+  // Pastikan repo tujuan ikut tampil walau posisinya di luar halaman pertama
+  state.visibleCount = PAGE_SIZE;
+  const idx = getFilteredRepos().findIndex((r) => r.id === repoId);
+  if (idx >= PAGE_SIZE) state.visibleCount = Math.ceil((idx + 1) / PAGE_SIZE) * PAGE_SIZE;
 
   renderRepositories();
 
@@ -282,6 +350,7 @@ function setupEventListeners() {
       document.querySelectorAll(".filter-pill").forEach((b) => b.classList.remove("active"));
       e.target.classList.add("active");
       state.activeCategory = e.target.dataset.category;
+      state.visibleCount = PAGE_SIZE;
       renderRepositories();
     });
   });
@@ -289,8 +358,13 @@ function setupEventListeners() {
   // Search Bar + Shortcut '/'
   const searchInput = document.getElementById("searchInput");
   searchInput.addEventListener("input", (e) => {
-    state.searchQuery = e.target.value.toLowerCase().trim();
-    renderRepositories();
+    const value = e.target.value.toLowerCase().trim();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.searchQuery = value;
+      state.visibleCount = PAGE_SIZE;
+      renderRepositories();
+    }, 200);
   });
 
   document.addEventListener("keydown", (e) => {
