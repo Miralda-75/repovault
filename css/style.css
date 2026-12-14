@@ -389,8 +389,27 @@ body {
   border-top: 2px solid var(--ink);
   min-width: 0;
   transition: border-color var(--dur-short) var(--ease-out);
+  /* Kartu yang jauh di luar layar tidak digambar dulu (scroll lebih ringan, terutama di HP) */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
 }
 .repo-card:hover { border-top-color: var(--accent); }
+
+/* Tombol "Lihat lebih" di bawah daftar repo */
+.load-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 2.5rem;
+}
+.load-more-wrap .btn {
+  gap: 0.5rem;
+  min-width: 12rem;
+}
+.load-more-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
 
 .card-top {
   display: flex;
