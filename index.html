@@ -6,10 +6,11 @@
   <title>RepoVault — Curated Developer Resource Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css" />
-  <!-- Supabase JS SDK via CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Supabase JS SDK via CDN (defer: halaman tidak ketahan menunggu CDN; tetap jalan sebelum js/app.js) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -28,7 +29,7 @@
 
     <div class="nav-actions">
       <button id="trelonsNavBtn" class="nav-ai-btn" title="Tanya Trelons AI" aria-label="Tanya Trelons AI">
-        <img src="img/trelons-logo.png" alt="" width="40" height="40" draggable="false">
+        <img src="img/trelons-logo.png" alt="" width="40" height="40" decoding="async" draggable="false">
       </button>
       <span id="roleBadge" class="role-badge guest">Public</span>
       <button id="authBtn" class="btn btn-ghost">Sign In</button>
