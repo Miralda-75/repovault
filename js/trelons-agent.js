@@ -13,6 +13,27 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
   const chatHistory = [];
   let busy = false;
 
+  // Ringkasan katalog repo untuk server: dipotong sama seperti di server (110 & 80 karakter) dan
+  // dibuat ulang hanya saat daftar repo berganti, bukan di setiap pesan.
+  let contextSource = null;
+  let contextCache = [];
+  const clip = (s, n) => String(s || "").slice(0, n);
+  function getReposContext(allRepos) {
+    if (allRepos !== contextSource) {
+      contextSource = allRepos;
+      contextCache = allRepos.map((r) => ({
+        id: r.id,
+        name: r.name,
+        owner: r.owner,
+        category: r.category,
+        language: r.language,
+        description: clip(r.description, 110),
+        notes: clip(r.notes, 80)
+      }));
+    }
+    return contextCache;
+  }
+
   if (!openBtn || !modal) return;
 
   openBtn.addEventListener("click", () => {
@@ -46,15 +67,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
     const allRepos = getReposCallback();
 
     // Kirim ringkasan data repo agar hemat token & cepat
-    const reposContext = allRepos.map((r) => ({
-      id: r.id,
-      name: r.name,
-      owner: r.owner,
-      category: r.category,
-      language: r.language,
-      description: r.description,
-      notes: r.notes
-    }));
+    const reposContext = getReposContext(allRepos);
 
     try {
       // Kirim token sesi untuk semua user yang login (agar dapat jatah 20 pesan & verifikasi owner)
@@ -67,7 +80,12 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       const res = await fetch("/api/trelons", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userMessage: text, reposContext, chatHistory, accessToken })
+        body: JSON.stringify({
+          userMessage: text,
+          reposContext,
+          chatHistory: chatHistory.slice(-6).map((m) => ({ role: m.role, content: clip(m.content, 350) })),
+          accessToken
+        })
       });
 
       const data = await res.json();
