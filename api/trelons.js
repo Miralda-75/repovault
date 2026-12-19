@@ -1,18 +1,14 @@
-// Env var tambahan untuk MODE OWNER (tambah repo dari GitHub lewat chat):
-//   SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_EMAIL  (verifikasi owner di server)
-//   GITHUB_TOKEN (opsional, token tanpa izin apa pun -> limit pencarian GitHub lebih besar)
-// Env var untuk PEMBATAS PEMAKAIAN chat (rate limit):
-//   SUPABASE_URL (sama seperti di atas) + SUPABASE_SERVICE_KEY (rahasia, HANYA di Vercel, jangan di js/config.js)
-//   Tabel + fungsi SQL-nya: trelons_usage / trelons_hit (lihat SQL yang dikirim terpisah)
+// Env var untuk MODE OWNER:
+//   SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_USER_ID (diutamakan), ADMIN_EMAIL (cadangan)
+//   GITHUB_TOKEN (opsional -> limit pencarian GitHub lebih besar)
+// Env var untuk PEMBATAS PEMAKAIAN (rate limit):
+//   SUPABASE_URL + SUPABASE_SERVICE_KEY (rahasia, HANYA di Vercel, jangan di js/config.js)
+// Env var untuk KEAMANAN ORIGIN:
+//   ALLOWED_ORIGINS (daftar domain dipisah koma, contoh: https://repovault.vercel.app)
 
-// [BARU] Failover antar model butuh waktu lebih lama dari default function Vercel.
 export const config = { maxDuration: 30 };
 
-// [UBAH] Model dicoba berurutan. Bisa dipaksa lewat env var GROQ_MODEL di Vercel.
-// Daftar dirapikan ke model yang masih aktif di tier gratis Groq (kuota tiap model terpisah).
-// Dibuang karena sudah pensiun / keluar dari tier gratis: gemma2-9b-it, llama-3.1-8b-instant,
-// llama-3.3-70b-versatile, qwen/qwen3-32b.
-// Cek daftar aktif akunmu kapan saja: GET https://api.groq.com/openai/v1/models
+// Daftar model aktif tier gratis Groq (bisa dipaksa lewat GROQ_MODEL)
 const MODELS = [...new Set([
   process.env.GROQ_MODEL,
   "openai/gpt-oss-20b",
@@ -20,14 +16,29 @@ const MODELS = [...new Set([
   "qwen/qwen3.8-27b"
 ].filter(Boolean))];
 
-// [BARU] Budget token. Free tier ±8K TPM per model dan Groq menghitung (input + max_tokens) di muka.
+// Budget token & batas input mutlak
 const MAX_INPUT_TOKENS = 3000;
 const MAX_CANDIDATES = 12;
+const MAX_MSG_ABSOLUTE = 1000;
+const MAX_REPOS_CONTEXT = 2000;
+const MAX_HISTORY_ITEMS = 10;
+
+// Batas global harian (melindungi kuota gratis dari serangan terdistribusi)
+const GLOBAL_DAILY_LIMITS = {
+  guest: { max: 1000, windowSec: 86400 },
+  user: { max: 3000, windowSec: 86400 }
+};
+
+// Pembatas cadangan di memori bila RPC Supabase gagal (maks 3 req/menit per IP untuk tamu)
+const FALLBACK_GUEST_MAX_PER_MIN = 3;
+const fallbackBuckets = new Map();
+
+// Origin default bila ALLOWED_ORIGINS belum diisi di Vercel (ganti ke domain produksimu)
+const DEFAULT_ALLOWED_ORIGINS = ["https://repovault.vercel.app"];
+
 const estTokens = (s) => Math.ceil(String(s || "").length / 3);
 const stripThink = (s) => String(s || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
 
-// [UBAH] callGroq: max_tokens 1000 -> 800, timeout, error jaringan tidak melempar exception,
-// dan parameter ke-5 (withExtras) untuk varian request yang lebih polos.
 async function callGroq(apiKey, model, messages, useJsonMode, withExtras = true) {
   const body = {
     model,
@@ -65,9 +76,8 @@ async function callGroq(apiKey, model, messages, useJsonMode, withExtras = true)
   }
 }
 
-/* ================= [BARU] FAILOVER MULUS: cooldown, klasifikasi error, varian request ================= */
+/* ================= FAILOVER MULUS ================= */
 
-// Model yang baru gagal di-skip sementara (berlaku selama instance Vercel masih hangat)
 const cooldown = new Map();
 
 function waitFromMessage(msg) {
@@ -87,11 +97,9 @@ function modelOrder() {
   const now = Date.now();
   const ready = MODELS.filter((m) => (cooldown.get(m) || 0) <= now);
   if (ready.length) return ready;
-  // Semua sedang cooldown: coba satu yang paling cepat pulih
   return [...MODELS].sort((a, b) => (cooldown.get(a) || 0) - (cooldown.get(b) || 0)).slice(0, 1);
 }
 
-// Catat penyebab gagal PER MODEL (tidak saling menimpa) + set cooldown
 function describeFailure(model, response, data) {
   const status = response?.status || 0;
   const message = String(data?.error?.message || "").replace(/\s+/g, " ").slice(0, 300);
@@ -123,8 +131,6 @@ function describeFailure(model, response, data) {
   return { model, status, type, cool, message };
 }
 
-// Satu model, tiga varian: (1) json_object + extras, (2) tanpa response_format, (3) polos.
-// Lanjut ke varian berikutnya HANYA jika Groq membalas HTTP 400.
 async function requestModel(apiKey, model, messages) {
   const variants = [
     { json: true, extras: true },
@@ -136,7 +142,6 @@ async function requestModel(apiKey, model, messages) {
   for (const v of variants) {
     result = await callGroq(apiKey, model, messages, v.json, v.extras);
     if (result.response.ok || result.response.status !== 400) return result;
-    // json_validate_failed: isi generasi yang gagal validasi masih bisa dipakai
     salvage = result.data?.error?.failed_generation || salvage;
   }
   if (salvage) {
@@ -145,7 +150,7 @@ async function requestModel(apiKey, model, messages) {
   return result;
 }
 
-/* ================= [BARU] HEMAT TOKEN: kirim hanya repo yang relevan, format ringkas ================= */
+/* ================= HEMAT TOKEN ================= */
 
 const STOP = new Set([
   "yang", "dan", "atau", "untuk", "dengan", "dari", "ini", "itu", "ada", "apa", "apakah", "bisa", "tolong",
@@ -153,7 +158,6 @@ const STOP = new Set([
   "the", "and", "for", "with", "you", "can", "please", "repo", "repository", "rekomendasi", "rekomendasikan",
   "buat", "di", "ke", "halo", "hai", "hi", "hello"
 ]);
-// Kategori di DB berbahasa Inggris, user/tombol cepat berbahasa Indonesia
 const ALIAS = {
   komponen: "components", gratis: "free", belajar: "learning", pelajari: "learning",
   alat: "tools", perkakas: "tools", tampilan: "ui", desain: "design"
@@ -197,7 +201,25 @@ function categorySummary(catalog) {
   return Object.entries(counts).map(([k, v]) => `${k}(${v})`).join(", ").slice(0, 300);
 }
 
-/* ================= MODE OWNER: tambah repo dari GitHub ================= */
+/* ================= KEAMANAN: ORIGIN & INTENT OWNER ================= */
+
+function isOriginAllowed(req) {
+  const origin = req.headers?.origin;
+  if (!origin) return true; // Request tanpa Origin (misal server/curl) tetap diproses
+  const envList = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const allowed = envList.length ? envList : DEFAULT_ALLOWED_ORIGINS;
+  return allowed.includes(String(origin).trim().replace(/\/+$/, ""));
+}
+
+// Penjaga niat aksi owner: mencegah prompt injection dari deskripsi repo
+function hasOwnerAddIntent(message) {
+  return /\b(tambah\w*|add|import\w*|ambil\w*|masukin|masukkan)\b/i.test(String(message || ""));
+}
+
+/* ================= MODE OWNER ================= */
 
 const CATEGORIES = ["UI Components", "Free APIs", "Learning Roadmap", "Dev Tools"];
 const DEFAULT_CATEGORY = "Dev Tools";
@@ -205,29 +227,38 @@ const MAX_ADD = 25;
 
 const trunc = (s, n) => String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
 
-// Verifikasi di server bahwa token sesi Supabase milik email owner
+// Verifikasi owner lewat ADMIN_USER_ID (UUID), ADMIN_EMAIL hanya cadangan bila UUID belum diisi
 async function verifyOwner(token) {
   const url = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
   const anon = process.env.SUPABASE_ANON_KEY;
+  const adminUserId = (process.env.ADMIN_USER_ID || "").trim();
   const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 
-  if (!url || !anon || !adminEmail) {
-    return { owner: false, issue: "Mode owner belum aktif: isi SUPABASE_URL, SUPABASE_ANON_KEY, dan ADMIN_EMAIL di Vercel, lalu redeploy." };
+  if (!url || !anon || (!adminUserId && !adminEmail)) {
+    return {
+      owner: false,
+      issue: "Mode owner belum aktif: isi SUPABASE_URL, SUPABASE_ANON_KEY, dan ADMIN_USER_ID di Vercel, lalu redeploy."
+    };
   }
   try {
     const r = await fetch(`${url}/auth/v1/user`, {
       headers: { Authorization: `Bearer ${token}`, apikey: anon }
     });
-    if (!r.ok) return { owner: false, issue: "Sesi login owner tidak valid. Coba Sign Out lalu Sign In lagi." };
+    if (!r.ok) {
+      return { owner: false, issue: "Sesi login owner tidak valid. Coba Sign Out lalu Sign In lagi." };
+    }
     const user = await r.json();
+    const isOwner = adminUserId
+      ? String(user.id || "") === adminUserId
+      : String(user.email || "").toLowerCase() === adminEmail;
     return {
-      owner: String(user.email || "").toLowerCase() === adminEmail,
+      owner: isOwner,
       loggedIn: Boolean(user.id),
       userId: user.id || null,
       issue: null
     };
-  } catch (err) {
-    console.error("[trelons] verifikasi owner gagal:", err);
+  } catch {
+    console.error("[trelons] verifikasi owner gagal");
     return { owner: false, issue: "Gagal memverifikasi sesi owner ke Supabase." };
   }
 }
@@ -253,7 +284,6 @@ function normalizeAction(a = {}) {
   const language = clean(a.language, 30);
   const topic = clean(a.topic, 40).toLowerCase().replace(/\s+/g, "-");
 
-  // Permintaan tanpa kriteria sama sekali -> repo baru minggu ini
   if (!keywords && !language && !topic && !days && !minStars) days = 7;
 
   return { count, keywords, language, topic, days, minStars };
@@ -293,7 +323,7 @@ async function searchGitHub({ keywords, language, topic, days, minStars }, perPa
     const e = new Error(`Gagal mencari di GitHub (${res.status}).`);
     e.status = 502;
     if (res.status === 403 || res.status === 429) {
-      e.message = "Limit pencarian GitHub tercapai. Tunggu sekitar 1 menit, atau isi GITHUB_TOKEN di Vercel supaya limitnya naik.";
+      e.message = "Limit pencarian GitHub tercapai. Tunggu sekitar 1 menit, atau isi GITHUB_TOKEN di Vercel.";
       e.status = 429;
     } else if (res.status === 422) {
       e.message = "Kriteria pencarian tidak valid untuk GitHub. Coba kalimat permintaan yang lebih sederhana.";
@@ -302,12 +332,9 @@ async function searchGitHub({ keywords, language, topic, days, minStars }, perPa
     throw e;
   }
   const data = await res.json();
-  console.log("[trelons] GitHub q:", q, "page", page, "-> hasil:", (data.items || []).length);
   return data.items || [];
 }
 
-// Panggil Groq untuk tugas kecil (hasil JSON) dengan fallback antar model; null kalau semua gagal
-// [UBAH] memakai requestModel/modelOrder (varian request + cooldown) menggantikan loop attempt lama
 async function groqJson(apiKey, messages) {
   for (const model of modelOrder()) {
     const { response, data } = await requestModel(apiKey, model, messages);
@@ -317,7 +344,7 @@ async function groqJson(apiKey, messages) {
         const m = raw.match(/\{[\s\S]*\}/);
         return JSON.parse(m ? m[0] : raw);
       } catch {
-        continue; // bukan JSON -> coba model berikutnya
+        continue;
       }
     }
     const info = describeFailure(model, response, data);
@@ -326,7 +353,6 @@ async function groqJson(apiKey, messages) {
   return null;
 }
 
-// Kategori otomatis per repo; kalau AI gagal, semua jatuh ke kategori default
 async function categorize(apiKey, items) {
   const fallback = items.map(() => DEFAULT_CATEGORY);
   if (items.length === 0) return fallback;
@@ -365,10 +391,7 @@ Balas JSON valid saja: {"items":[{"i":0,"category":"Dev Tools"}]} dengan "i" = n
 
 async function buildAddRepos(apiKey, action, existingKeys) {
   const plan = normalizeAction(action);
-  console.log("[trelons] add_repos plan:", JSON.stringify(plan));
 
-  // [UBAH] Dulu hanya 1 halaman (count x 4 repo teratas). Kalau repo-repo teratas sudah ada di vault,
-  // hasilnya kosong. Sekarang lanjut ke halaman berikutnya (maks 3 halaman) sampai cukup repo baru.
   let widened = false;
   let found = 0;
   const fresh = [];
@@ -390,7 +413,6 @@ async function buildAddRepos(apiKey, action, existingKeys) {
 
   await collect(plan);
 
-  // Kurang dari yang diminta? lebarkan periode sekali (4x lebih lama, maks 1 tahun)
   if (fresh.length < plan.count && plan.days && plan.days < 365) {
     await collect({ ...plan, days: Math.min(plan.days * 4, 365) });
     widened = true;
@@ -423,15 +445,13 @@ async function buildAddRepos(apiKey, action, existingKeys) {
       (plan.minStars ? ` (minimal ${plan.minStars} bintang)` : "") +
       ".";
   }
-  // [BARU] Biar kelihatan kenapa hasilnya kosong: GitHub tidak menemukan, atau semuanya sudah ada di vault
   note += ` GitHub mengembalikan ${found} repo, ${found - fresh.length} di antaranya sudah ada di vault.`;
 
   return { candidates, requested: plan.count, note };
 }
 
-/* ================= [BARU] PEMBATAS PEMAKAIAN CHAT (rate limit) ================= */
+/* ================= PEMBATAS PEMAKAIAN (RATE LIMIT) ================= */
 
-// Public (belum login) dikenali lewat IP, user login lewat id akunnya, owner tidak dibatasi.
 const LIMITS = {
   guest: { max: 5, windowSec: 600, maxChars: 200 },
   user: { max: 20, windowSec: 600, maxChars: 500 }
@@ -446,15 +466,33 @@ function clientIp(req) {
 
 const waitText = (sec) => (sec >= 90 ? `${Math.ceil(sec / 60)} menit` : `${Math.max(5, Math.ceil(sec))} detik`);
 
-// Catat 1 pemakaian + cek batas secara atomik lewat fungsi SQL trelons_hit.
-// Gagal tersambung -> ok:false (pemanggil memilih tetap melayani, supaya Trelons tidak ikut mati).
+// Cadangan in-memory bila RPC Supabase gagal (mencegah fail-open tanpa batas)
+function hitMemoryFallback(ip) {
+  const now = Date.now();
+  const windowMs = 60000;
+  // Bersihkan entri lama secara sederhana jika map membesar
+  if (fallbackBuckets.size > 500) {
+    for (const [k, v] of fallbackBuckets) {
+      if (v.resetAt <= now) fallbackBuckets.delete(k);
+    }
+  }
+  let entry = fallbackBuckets.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 1, resetAt: now + windowMs };
+    fallbackBuckets.set(ip, entry);
+    return { allowed: true, retryAfter: 60 };
+  }
+  entry.count += 1;
+  const retryAfter = Math.max(5, Math.ceil((entry.resetAt - now) / 1000));
+  return { allowed: entry.count <= FALLBACK_GUEST_MAX_PER_MIN, retryAfter };
+}
+
 async function hitLimiter(bucket, windowSec, max) {
   const url = String(process.env.SUPABASE_URL).replace(/\/+$/, "");
   const key = process.env.SUPABASE_SERVICE_KEY;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
-    // Key format lama (JWT, eyJ...) dikirim juga sebagai Bearer; key format baru (sb_secret_...) cukup lewat apikey
     const headers = { "Content-Type": "application/json", apikey: key };
     if (!key.startsWith("sb_")) headers.Authorization = `Bearer ${key}`;
     const r = await fetch(`${url}/rest/v1/rpc/trelons_hit`, {
@@ -464,18 +502,18 @@ async function hitLimiter(bucket, windowSec, max) {
       signal: ctrl.signal
     });
     if (!r.ok) {
-      console.error("[trelons] pembatas gagal:", r.status, (await r.text()).slice(0, 200));
+      console.error("[trelons] pembatas status:", r.status);
       return { ok: false };
     }
     const rows = await r.json();
     const row = Array.isArray(rows) ? rows[0] : rows;
     if (!row || typeof row.allowed !== "boolean") {
-      console.error("[trelons] pembatas: format balasan tidak dikenali", JSON.stringify(rows).slice(0, 200));
+      console.error("[trelons] pembatas: format tidak dikenali");
       return { ok: false };
     }
     return { ok: true, allowed: row.allowed, retryAfter: Number(row.retry_after) || 60 };
   } catch (err) {
-    console.error("[trelons] pembatas error:", err.name === "AbortError" ? "timeout" : err.message);
+    console.error("[trelons] pembatas error:", err.name === "AbortError" ? "timeout" : "network");
     return { ok: false };
   } finally {
     clearTimeout(timer);
@@ -483,38 +521,79 @@ async function hitLimiter(bucket, windowSec, max) {
 }
 
 export default async function handler(req, res) {
+  // Header keamanan respons
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { userMessage, reposContext, chatHistory, accessToken } = req.body || {};
-  const apiKey = process.env.GROQ_API_KEY; // Disimpan aman di Vercel Environment Variables
+  // Validasi Origin
+  if (!isOriginAllowed(req)) {
+    return res.status(403).json({ error: "Akses ditolak." });
+  }
+
+  // Validasi Content-Type harus JSON
+  const contentType = String(req.headers?.["content-type"] || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return res.status(400).json({ error: "Permintaan tidak valid." });
+  }
+
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({ error: "Permintaan tidak valid." });
+  }
+
+  const { userMessage, reposContext, chatHistory, accessToken } = body;
+  const apiKey = process.env.GROQ_API_KEY;
 
   if (!apiKey) {
-    return res.status(500).json({
-      error: "API Key Trelons belum dikonfigurasi di server Vercel."
-    });
+    return res.status(500).json({ error: "Layanan AI belum dikonfigurasi." });
   }
 
-  if (!userMessage || typeof userMessage !== "string") {
-    return res.status(400).json({ error: "Pesan kosong." });
+  // Validasi userMessage (batas mutlak 1–1000 karakter termasuk owner)
+  if (typeof userMessage !== "string") {
+    return res.status(400).json({ error: "Pesan tidak valid." });
+  }
+  const trimmedMsg = userMessage.trim();
+  if (trimmedMsg.length < 1 || trimmedMsg.length > MAX_MSG_ABSOLUTE) {
+    return res.status(400).json({ error: "Pesan harus antara 1 sampai 1000 karakter." });
   }
 
-  // Padatkan katalog biar nggak melewati batas token Groq (tier gratis)
+  // Validasi reposContext (array maks 2000 item)
+  if (reposContext !== undefined && (!Array.isArray(reposContext) || reposContext.length > MAX_REPOS_CONTEXT)) {
+    return res.status(400).json({ error: "Permintaan tidak valid." });
+  }
+
+  // Validasi chatHistory (array maks 10 item, role hanya user/assistant)
+  if (chatHistory !== undefined) {
+    if (!Array.isArray(chatHistory) || chatHistory.length > MAX_HISTORY_ITEMS) {
+      return res.status(400).json({ error: "Permintaan tidak valid." });
+    }
+    const invalidHist = chatHistory.some(
+      (m) => !m || (m.role !== "user" && m.role !== "assistant") || typeof m.content !== "string"
+    );
+    if (invalidHist) {
+      return res.status(400).json({ error: "Permintaan tidak valid." });
+    }
+  }
+
+  // Potong tiap field agar payload tetap ringan
   const cut = (s, n) => String(s || "").slice(0, n);
   const catalog = (Array.isArray(reposContext) ? reposContext : []).map((r) => ({
-    id: r.id,
-    name: r.name,
-    owner: r.owner,
-    category: r.category,
-    language: r.language,
-    description: cut(r.description, 110),
-    notes: cut(r.notes, 80)
+    id: r?.id,
+    name: cut(r?.name, 100),
+    owner: cut(r?.owner, 100),
+    category: cut(r?.category, 40),
+    language: cut(r?.language, 40),
+    description: cut(r?.description, 110),
+    notes: cut(r?.notes, 80)
   }));
   const validIds = new Set(catalog.map((r) => r.id));
   const existingKeys = new Set(catalog.map((r) => `${r.owner}/${r.name}`.toLowerCase()));
 
-  // Cek owner di server (bukan percaya kiriman browser)
+  // Cek owner di server
   let isOwner = false;
   let ownerIssue = null;
   let loggedIn = false;
@@ -527,25 +606,50 @@ export default async function handler(req, res) {
     userId = v.userId || null;
   }
 
-  // [BARU] Pembatas pemakaian: panjang pesan lalu jumlah pesan per 10 menit (owner tidak dibatasi)
   const tier = isOwner ? "owner" : loggedIn ? "user" : "guest";
-  const limit = LIMITS[tier]; // undefined untuk owner
+  const limit = LIMITS[tier];
+  const ip = clientIp(req);
 
-  if (limit && userMessage.length > limit.maxChars) {
+  if (limit && trimmedMsg.length > limit.maxChars) {
     return res.status(413).json({
       error: `Pesan terlalu panjang (maksimal ${limit.maxChars} karakter${tier === "guest" ? " untuk tamu, Sign In untuk batas lebih besar" : ""}).`
     });
   }
 
-  let limiterNotice = null; // hanya ditampilkan ke owner
+  let limiterNotice = null;
   if (!limiterConfigured()) {
-    limiterNotice = "Pembatas chat belum aktif: isi SUPABASE_SERVICE_KEY di Vercel dan jalankan SQL tabel trelons_usage, lalu redeploy.";
+    limiterNotice = "Pembatas chat belum aktif: isi SUPABASE_SERVICE_KEY di Vercel dan jalankan SQL trelons_usage.";
+    if (tier === "guest") {
+      const fb = hitMemoryFallback(ip);
+      if (!fb.allowed) {
+        return res.status(429).json({
+          error: `Terlalu banyak permintaan. Coba lagi sekitar ${waitText(fb.retryAfter)}.`
+        });
+      }
+    }
   } else {
-    const bucket = tier === "guest" ? `ip:${clientIp(req)}` : `uid:${userId || "owner"}`;
-    // Owner tetap dicatat (batas sangat tinggi) supaya salah setting kelihatan di chat owner
+    // 1. Batas global harian (non-owner)
+    const globalCfg = GLOBAL_DAILY_LIMITS[tier];
+    if (globalCfg) {
+      const gHit = await hitLimiter(`global:${tier}`, globalCfg.windowSec, globalCfg.max);
+      if (gHit.ok && !gHit.allowed) {
+        return res.status(429).json({ error: "Trelons sedang istirahat, coba lagi besok." });
+      }
+    }
+
+    // 2. Batas per-IP / per-user
+    const bucket = tier === "guest" ? `ip:${ip}` : `uid:${userId || "owner"}`;
     const hit = await hitLimiter(bucket, limit ? limit.windowSec : 600, limit ? limit.max : 100000);
     if (!hit.ok) {
-      limiterNotice = "Pembatas chat gagal tersambung ke Supabase. Cek SQL trelons_usage/trelons_hit dan SUPABASE_SERVICE_KEY.";
+      limiterNotice = "Pembatas chat gagal tersambung ke Supabase. Memakai cadangan memori.";
+      if (tier === "guest") {
+        const fb = hitMemoryFallback(ip);
+        if (!fb.allowed) {
+          return res.status(429).json({
+            error: `Terlalu banyak permintaan. Coba lagi sekitar ${waitText(fb.retryAfter)}.`
+          });
+        }
+      }
     } else if (!hit.allowed && limit) {
       const who = tier === "guest" ? "tamu" : "akunmu";
       return res.status(429).json({
@@ -555,7 +659,8 @@ export default async function handler(req, res) {
       });
     }
   }
-  const ownerNotice = isOwner ? [ownerIssue, limiterNotice].filter(Boolean).join(" ") || null : ownerIssue;
+
+  const ownerNotice = isOwner ? [ownerIssue, limiterNotice].filter(Boolean).join(" ") || null : null;
 
   const ownerBlock = isOwner
     ? `
@@ -573,8 +678,6 @@ export default async function handler(req, res) {
 `
     : "";
 
-  // [UBAH] Prompt dibungkus fungsi supaya daftar repo (kandidat) bisa dipangkas sesuai budget token.
-  // Isi aturan prompt TIDAK diubah; hanya bagian DATA_REPO_VAULT di bawah yang formatnya diringkas.
   const catSummary = categorySummary(catalog);
   const buildSystemPrompt = (picked) => `
 Kamu adalah Trelons, AI Assistant & Curator Agent resmi dari webapp RepoVault (Curated Developer Resource Hub).
@@ -609,25 +712,20 @@ ${picked.map((r) => [r.id, cell(r.name, 60), cell(r.owner, 40), cell(r.category,
 Kategori di vault: ${catSummary}
 `;
 
-  // [UBAH] error bubble ("⚠️ ...") tidak ikut dikirim sebagai riwayat
   let historyMessages = (Array.isArray(chatHistory) ? chatHistory : [])
     .slice(-4)
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .filter((m) => !m.content.trim().startsWith("⚠️"))
     .map((m) => ({ role: m.role, content: cut(m.content, 350) }));
 
-  // [BARU] Pilih kandidat berdasarkan pesan user + pesan user sebelumnya (supaya follow-up tetap nyambung)
   const lastUserMsg = [...historyMessages].reverse().find((m) => m.role === "user")?.content || "";
-  const queryText = `${userMessage} ${lastUserMsg}`;
+  const queryText = `${trimmedMsg} ${lastUserMsg}`;
 
-  // [UBAH] "json" ditulis eksplisit di pesan user (syarat response_format: json_object di Groq)
   const assemble = (count, hist) => [
     { role: "system", content: buildSystemPrompt(pickCatalog(catalog, queryText, count)) },
     ...hist,
-    { role: "user", content: `${userMessage}\n\n(Balas hanya dengan JSON valid sesuai format di atas.)` }
+    { role: "user", content: `${trimmedMsg}\n\n(Balas hanya dengan JSON valid sesuai format di atas.)` }
   ];
 
-  // [BARU] Pangkas riwayat lalu jumlah kandidat sampai muat budget token
   let pickCount = MAX_CANDIDATES;
   let messages = assemble(pickCount, historyMessages);
   const totalTokens = () => messages.reduce((n, m) => n + estTokens(m.content), 0);
@@ -638,7 +736,6 @@ Kategori di vault: ${catSummary}
   }
 
   try {
-    // [UBAH] Failover: error dicatat PER MODEL supaya error asli tidak tertimpa model cadangan terakhir
     const errors = [];
 
     for (const model of modelOrder()) {
@@ -647,15 +744,14 @@ Kategori di vault: ${catSummary}
       if (!response.ok) {
         const info = describeFailure(model, response, data);
         errors.push(info);
-        console.error("[trelons] model gagal/limit, pindah ke model berikutnya:", model, info.status, info.type, info.message);
-        if (info.type === "auth") break; // error autentikasi (401) -> semua model pakai key yang sama
+        console.error("[trelons] model gagal:", info.status, info.type);
+        if (info.type === "auth") break;
         continue;
       }
 
       const rawContent = stripThink(data.choices?.[0]?.message?.content || "");
       if (!rawContent.trim()) {
-        console.warn("[trelons] model mengembalikan jawaban kosong, pindah ke model berikutnya:", model);
-        errors.push({ model, status: 200, type: "empty", message: `finish_reason=${data.choices?.[0]?.finish_reason}` });
+        errors.push({ model, status: 200, type: "empty", message: "empty" });
         continue;
       }
 
@@ -668,33 +764,31 @@ Kategori di vault: ${catSummary}
         if (cleanedText) {
           parsed = { reply: cleanedText, recommended_ids: [] };
         } else {
-          console.error("[trelons] Balasan bukan JSON valid, pindah ke model berikutnya:", model, rawContent.slice(0, 200));
-          errors.push({ model, status: 200, type: "bad_json", message: rawContent.slice(0, 120) });
+          errors.push({ model, status: 200, type: "bad_json", message: "bad_json" });
           continue;
         }
       }
 
-      if (isOwner && parsed.action?.type === "add_repos" && (!parsed.reply || typeof parsed.reply !== "string")) {
+      // Penjaga niat aksi owner: add_repos hanya jalan bila pesan memuat kata kerja niat tambah
+      const wantsAddRepos = isOwner && parsed.action?.type === "add_repos" && hasOwnerAddIntent(trimmedMsg);
+
+      if (wantsAddRepos && (!parsed.reply || typeof parsed.reply !== "string")) {
         parsed.reply = "Siap, aku carikan repo-nya sekarang.";
       }
 
       if (!parsed.reply || typeof parsed.reply !== "string") {
-        console.warn("[trelons] field reply kosong, pindah ke model berikutnya:", model);
         errors.push({ model, status: 200, type: "empty_reply", message: "" });
         continue;
       }
 
-      // Buang id yang nggak ada di katalog (jaga-jaga model ngarang)
       const ids = Array.isArray(parsed.recommended_ids)
         ? parsed.recommended_ids.map(Number).filter((id) => validIds.has(id))
         : [];
 
-      console.log("[trelons] pakai model:", model);
       const out = { reply: parsed.reply, recommended_ids: ids };
       if (ownerNotice) out.owner_issue = ownerNotice;
 
-      // Owner minta tambah repo dari GitHub -> kirim kandidat, browser owner yang menyimpannya
-      if (isOwner && parsed.action?.type === "add_repos") {
+      if (wantsAddRepos) {
         try {
           out.recommended_ids = [];
           out.add_repos = await buildAddRepos(apiKey, parsed.action, existingKeys);
@@ -706,29 +800,29 @@ Kategori di vault: ${catSummary}
       return res.status(200).json(out);
     }
 
-    // [UBAH] Semua model gagal: catat detail per model (lihat Vercel > Logs) dan tampilkan PENYEBAB UTAMA,
-    // bukan error milik model cadangan paling akhir.
-    console.error("[trelons] semua model gagal:", JSON.stringify(errors));
+    console.error("[trelons] semua model gagal:", errors.map((e) => `${e.status}:${e.type}`).join(","));
 
     if (errors.length > 0) {
-      const has = (t) => errors.some((e) => e.type === t);
-      let friendly;
-      if (has("auth")) {
-        friendly = "API key Groq ditolak (salah / kedaluwarsa). Buat key baru di console.groq.com lalu update di Vercel.";
-      } else if (has("rate_limit")) {
-        const wait = Math.min(...errors.filter((e) => e.type === "rate_limit").map((e) => e.cool));
-        const waitTxt = wait >= 90 ? `±${Math.ceil(wait / 60)} menit` : `±${Math.max(5, wait)} detik`;
-        friendly = `Limit Groq tercapai di semua model aktif. Coba lagi sekitar ${waitTxt}.`;
-      } else if (errors.every((e) => e.type === "too_large")) {
-        friendly = "Katalog terlalu besar untuk batas token Groq. Coba lagi atau kecilkan data.";
-      } else {
-        const main = errors.find((e) => e.type !== "model_gone") || errors[0];
-        friendly = `Groq menolak permintaan (${main.model}): ${main.message || "status " + main.status}`;
+      let friendly = "Layanan AI sedang sibuk, coba lagi sebentar.";
+      if (isOwner) {
+        const has = (t) => errors.some((e) => e.type === t);
+        if (has("auth")) {
+          friendly = "API key Groq ditolak (salah / kedaluwarsa). Perbarui di Vercel.";
+        } else if (has("rate_limit")) {
+          const wait = Math.min(...errors.filter((e) => e.type === "rate_limit").map((e) => e.cool));
+          const waitTxt = wait >= 90 ? `±${Math.ceil(wait / 60)} menit` : `±${Math.max(5, wait)} detik`;
+          friendly = `Limit Groq tercapai di semua model aktif. Coba lagi sekitar ${waitTxt}.`;
+        } else if (errors.every((e) => e.type === "too_large")) {
+          friendly = "Katalog terlalu besar untuk batas token Groq.";
+        } else {
+          const main = errors.find((e) => e.type !== "model_gone") || errors[0];
+          friendly = `Groq menolak permintaan (${main.model}): ${main.message || "status " + main.status}`;
+        }
       }
 
-      const body = { error: friendly };
-      if (process.env.TRELONS_DEBUG === "1") body.debug = errors; // aktifkan sementara saat debugging
-      return res.status(502).json(body);
+      const respBody = { error: friendly };
+      if (isOwner && process.env.TRELONS_DEBUG === "1") respBody.debug = errors;
+      return res.status(502).json(respBody);
     }
 
     return res.status(200).json({
@@ -736,8 +830,8 @@ Kategori di vault: ${catSummary}
       recommended_ids: [],
       ...(ownerNotice ? { owner_issue: ownerNotice } : {})
     });
-  } catch (err) {
-    console.error("[trelons] Gagal terhubung:", err);
-    return res.status(500).json({ error: "Gagal terhubung ke otak Trelons: " + err.message });
+  } catch {
+    console.error("[trelons] error tak terduga");
+    return res.status(500).json({ error: "Gagal terhubung ke layanan AI. Coba lagi sebentar." });
   }
 }
