@@ -2,23 +2,24 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>RepoVault — Curated Developer Resource Hub</title>
+  <script src="js/theme-init.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css" />
-  <!-- Supabase JS SDK via CDN (defer: halaman tidak ketahan menunggu CDN; tetap jalan sebelum js/app.js) -->
-  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Supabase JS SDK (pin versi persis di jsDelivr) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
-  <!-- NAVBAR -->
+  <!-- NAVBAR ATAS (bersih: hanya logo + RepoVault) -->
   <nav class="navbar">
     <div id="brandSecretTrigger" class="brand-group" title="RepoVault">
       <div class="brand-logo-box">
-        <svg class="brand-logo-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg class="brand-logo-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="18" height="18" rx="3"></rect>
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M12 7v2M12 15v2M7 12h2M15 12h2"></path>
@@ -26,15 +27,10 @@
       </div>
       <span class="brand-title-loop">RepoVault</span>
     </div>
-
-    <div class="nav-actions">
-      <button id="trelonsNavBtn" class="nav-ai-btn" title="Tanya Trelons AI" aria-label="Tanya Trelons AI">
-        <img src="img/trelons-logo.png" alt="" width="40" height="40" decoding="async" draggable="false">
-      </button>
-      <span id="roleBadge" class="role-badge guest">Public</span>
-      <button id="authBtn" class="btn btn-ghost">Sign In</button>
-    </div>
   </nav>
+
+  <!-- SHARED VAULT VIEW (?b=<slug>) -->
+  <main id="sharedVaultView" class="container hidden"></main>
 
   <!-- MAIN VAULT VIEW -->
   <main id="vaultMainView" class="container">
@@ -238,7 +234,104 @@
     </div>
   </div>
 
-  <!-- FLOATING ACTION DOCK (KANAN BAWAH - khusus tombol Add Repo admin) -->
+  <!-- MODAL BRANKAS PRIBADI -->
+  <div id="vaultsModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="vaultsModalTitle">Brankas Pribadi</h3>
+        <button id="closeVaultsModalBtn" class="icon-btn" aria-label="Tutup">✕</button>
+      </div>
+      <div id="vaultsModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL PEMILIH REPO UNTUK BRANKAS -->
+  <div id="vaultPickerModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Tambah Repo ke Brankas</h3>
+        <button id="closeVaultPickerBtn" class="icon-btn" aria-label="Tutup">✕</button>
+      </div>
+      <div class="form-group">
+        <input type="text" id="vaultPickerSearch" placeholder="Cari nama repo, owner, bahasa..." />
+      </div>
+      <div id="vaultPickerCount" class="repo-count" style="margin-bottom:0.5rem;"></div>
+      <div id="vaultPickerList" class="vault-picker-list"></div>
+      <button type="button" id="vaultPickerSaveBtn" class="btn btn-primary" style="width:100%; margin-top:0.75rem;" disabled>Simpan Pilihan</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET "MY" -->
+  <div id="mySheetBackdrop" class="sheet-backdrop hidden">
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="Menu akun dan pengaturan">
+      <div class="modal-head">
+        <h3>Akun &amp; Pengaturan</h3>
+        <button id="closeMySheetBtn" class="icon-btn" aria-label="Tutup">✕</button>
+      </div>
+
+      <div class="my-header">
+        <div id="myAvatarInitial" class="my-avatar">T</div>
+        <div class="my-meta">
+          <strong id="myDisplayName">Tamu</strong>
+          <span id="roleBadge" class="role-badge guest">Public</span>
+        </div>
+      </div>
+
+      <div class="my-section">
+        <button id="authBtn" class="btn btn-primary" style="width: 100%;">Sign In</button>
+        <button id="myOwnerConsoleBtn" class="btn btn-ghost hidden" style="width: 100%; margin-top: 0.5rem;">Buka Owner Console</button>
+      </div>
+
+      <div class="my-section">
+        <span class="my-label">Tampilan</span>
+        <div class="segmented" role="group" aria-label="Pilihan tema">
+          <button type="button" data-theme-option="light" aria-pressed="false">Terang</button>
+          <button type="button" data-theme-option="dark" aria-pressed="false">Gelap</button>
+          <button type="button" data-theme-option="auto" aria-pressed="true">Otomatis</button>
+        </div>
+      </div>
+
+      <div class="my-section">
+        <span class="my-label">Bahasa</span>
+        <div class="lang-row">
+          <span class="lang-active">Bahasa Indonesia</span>
+          <span class="lang-soon">English · Segera</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM NAVIGATION -->
+  <nav id="bottomNav" class="bottom-nav" aria-label="Navigasi utama">
+    <button type="button" id="navVaultsBtn" class="bottom-nav-item" aria-label="Brankas pribadi">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M12 9v1M12 14v1"></path>
+      </svg>
+      <span>Brankas</span>
+    </button>
+
+    <button type="button" id="trelonsNavBtn" class="bottom-nav-item bottom-nav-ai" aria-label="Tanya Trelons AI">
+      <span class="bottom-nav-ai-ring">
+        <img src="img/trelons-logo.png" alt="" width="54" height="54" decoding="async" draggable="false">
+      </span>
+      <span>Trelons</span>
+    </button>
+
+    <button type="button" id="navMyBtn" class="bottom-nav-item" aria-label="Akun dan pengaturan" aria-expanded="false">
+      <span class="bottom-nav-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8" r="4"></circle>
+          <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"></path>
+        </svg>
+        <span id="navMyDot" class="bottom-nav-dot hidden" aria-hidden="true"></span>
+      </span>
+      <span>My</span>
+    </button>
+  </nav>
+
+  <!-- FLOATING ACTION DOCK (khusus tombol Add Repo admin) -->
   <div class="floating-dock">
     <button id="addRepoBtn" class="btn btn-primary floating-add-btn hidden">+ Add Repo</button>
   </div>
