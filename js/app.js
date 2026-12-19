@@ -3,7 +3,7 @@ import { db } from "./supabase-client.js";
 import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
 import { initBottomNav } from "./bottom-nav.js";
-import { initVaults } from "./vaults.js";
+import { initVaults } from "./vault.js";
 import { escapeHtml, safeGithubUrl, buildGitCloneCmd } from "./security.js";
 
 // Jumlah repo yang ditampilkan sekali muncul (tombol "Lihat lebih" menambah sebanyak ini)

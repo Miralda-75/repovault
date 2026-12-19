@@ -19,13 +19,22 @@ function getVisitorId() {
 export const db = {
   // --- REPOSITORIES CRUD ---
   async getAllRepos() {
-    const { data, error } = await supabase
-      .from("repos")
-      .select("*")
-      .order("is_pinned", { ascending: false })
-      .order("created_at", { ascending: false });
-    if (error) throw error;
-    return data || [];
+    // Supabase membatasi 1 permintaan maksimal 1000 baris, jadi ambil bertahap
+    const PAGE = 1000;
+    let all = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase
+        .from("repos")
+        .select("*")
+        .order("is_pinned", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + PAGE - 1);
+      if (error) throw error;
+      all = all.concat(data || []);
+      if (!data || data.length < PAGE) break;
+    }
+    return all;
   },
 
   async addRepo(repoData) {
@@ -68,6 +77,73 @@ export const db = {
       .update({ clone_count: (currentCount || 0) + 1 })
       .eq("id", id);
     if (error) console.error("Gagal update clone count:", error);
+  },
+
+  // --- BRANKAS PRIBADI (dipakai js/vault.js) ---
+  async getMyVaults() {
+    const session = await this.getCurrentSession();
+    if (!session?.user) throw new Error("Silakan Sign In dulu.");
+    const { data, error } = await supabase
+      .from("vaults")
+      .select("id, name, slug, created_at, vault_items(count)")
+      .eq("user_id", session.user.id)
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    return (data || []).map((v) => ({
+      id: v.id,
+      name: v.name,
+      slug: v.slug,
+      created_at: v.created_at,
+      item_count: v.vault_items?.[0]?.count ?? 0
+    }));
+  },
+
+  async createVault(name) {
+    const session = await this.getCurrentSession();
+    if (!session?.user) throw new Error("Silakan Sign In dulu.");
+    const slug = Array.from(crypto.getRandomValues(new Uint8Array(12)))
+      .map((b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36])
+      .join("");
+    const { data, error } = await supabase
+      .from("vaults")
+      .insert([{ name, slug, user_id: session.user.id }])
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  },
+
+  async deleteVault(id) {
+    const { error } = await supabase.from("vaults").delete().eq("id", id);
+    if (error) throw error;
+  },
+
+  async getVaultItems(vaultId) {
+    const { data, error } = await supabase
+      .from("vault_items")
+      .select("id, repo_id")
+      .eq("vault_id", vaultId)
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return data || [];
+  },
+
+  async addVaultItems(vaultId, repoIds) {
+    const rows = repoIds.map((repo_id) => ({ vault_id: vaultId, repo_id }));
+    const { error } = await supabase.from("vault_items").insert(rows);
+    if (error) throw error;
+  },
+
+  async removeVaultItem(itemId) {
+    const { error } = await supabase.from("vault_items").delete().eq("id", itemId);
+    if (error) throw error;
+  },
+
+  // Brankas bersama (?b=slug): dibaca lewat fungsi SQL, lihat supabase-vaults.sql
+  async getPublicVault(slug) {
+    const { data, error } = await supabase.rpc("get_public_vault", { p_slug: slug });
+    if (error) throw error;
+    return data || null;
   },
 
   // --- ANALYTICS & TRACKING ---
