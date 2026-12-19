@@ -5,11 +5,11 @@ import { safeGithubUrl, buildGitCloneCmd } from "./security.js";
 const MAX_VAULTS = 3;
 const MAX_ITEMS = 10;
 
-async function copyText(text, showToast) {
+async function copyText(text, showToast, okMsg = "Tersalin") {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
-    showToast?.("Tersalin");
+    showToast?.(okMsg);
   } catch {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -20,7 +20,7 @@ async function copyText(text, showToast) {
     ta.select();
     try {
       document.execCommand("copy");
-      showToast?.("Tersalin");
+      showToast?.(okMsg);
     } catch {
       showToast?.("Gagal menyalin teks", true);
     } finally {
@@ -35,7 +35,7 @@ function getShareUrl(slug) {
 
 const SVG_PLUS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`;
 const SVG_TRASH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>`;
-const SVG_SHARE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>`;
+const SVG_LINK = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
 
 export function initVaults({
   getRepos = () => [],
@@ -84,17 +84,9 @@ export function initVaults({
     selectedRepoIds.clear();
   }
 
+  // Tombol bagikan langsung menyalin link ke clipboard (tanpa menu pilih aplikasi)
   async function shareVault(vault) {
-    const url = getShareUrl(vault.slug);
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: `Brankas RepoVault: ${vault.name}`, url });
-        return;
-      } catch (err) {
-        if (err?.name === "AbortError") return;
-      }
-    }
-    await copyText(url, showToast);
+    await copyText(getShareUrl(vault.slug), showToast, "Link brankas tersalin");
   }
 
   async function renderList() {
@@ -123,14 +115,13 @@ export function initVaults({
     const cardsHtml = myVaults
       .map(
         (v) => `
-        <div class="vault-slot-card">
+        <div class="vault-slot-card is-clickable" role="button" tabindex="0" aria-label="Buka brankas ${escapeHtml(v.name)}" data-vault-action="open" data-id="${escapeHtml(v.id)}">
           <div class="vault-slot-info">
             <strong class="vault-slot-name">${escapeHtml(v.name)}</strong>
             <span class="vault-slot-meta">${v.item_count}/${MAX_ITEMS} repo</span>
           </div>
           <div class="vault-slot-actions">
-            <button type="button" class="btn btn-ghost btn-sm" data-vault-action="open" data-id="${escapeHtml(v.id)}">Buka</button>
-            <button type="button" class="icon-btn" title="Bagikan link" aria-label="Bagikan ${escapeHtml(v.name)}" data-vault-action="share" data-id="${escapeHtml(v.id)}">${SVG_SHARE}</button>
+            <button type="button" class="icon-btn" title="Salin link brankas" aria-label="Salin link ${escapeHtml(v.name)}" data-vault-action="share" data-id="${escapeHtml(v.id)}">${SVG_LINK}</button>
             <button type="button" class="icon-btn danger" title="Hapus brankas" aria-label="Hapus ${escapeHtml(v.name)}" data-vault-action="delete" data-id="${escapeHtml(v.id)}">${SVG_TRASH}</button>
           </div>
         </div>
@@ -221,13 +212,11 @@ export function initVaults({
     const full = currentItems.length >= MAX_ITEMS;
     body.innerHTML = `
       <div class="vault-detail-bar">
-        <button type="button" class="btn btn-ghost btn-sm" data-vault-action="back">← Daftar</button>
-        <span class="repo-count">${currentItems.length}/${MAX_ITEMS} repo</span>
-      </div>
-      <div class="vault-detail-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-vault-action="open-picker" ${full ? "disabled" : ""}>${full ? "Penuh (10/10)" : "+ Tambah repo"}</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-vault-action="share-current">Bagikan</button>
-        <button type="button" class="btn btn-ghost btn-sm vault-btn-danger" data-vault-action="delete-current">Hapus brankas</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-vault-action="back">← Kembali</button>
+        <div class="vault-detail-right">
+          <span class="repo-count">${currentItems.length}/${MAX_ITEMS} repo</span>
+          <button type="button" class="btn btn-primary btn-sm" data-vault-action="open-picker" ${full ? "disabled" : ""}>${full ? "Penuh" : "Tambah"}</button>
+        </div>
       </div>
       <div class="vault-items-list">${itemsHtml}</div>
     `;
@@ -279,6 +268,9 @@ export function initVaults({
     const action = btn.getAttribute("data-vault-action");
     const id = btn.getAttribute("data-id");
 
+    // Klik di sela tombol share/hapus (bukan di tombolnya) tidak boleh membuka brankas
+    if (action === "open" && e.target.closest(".vault-slot-actions")) return;
+
     if (action === "signin") {
       closeModal();
       openAuth();
@@ -292,13 +284,8 @@ export function initVaults({
     } else if (action === "share") {
       const vault = myVaults.find((v) => String(v.id) === String(id));
       if (vault) await shareVault(vault);
-    } else if (action === "share-current") {
-      if (currentVault) await shareVault(currentVault);
-    } else if (action === "delete" || action === "delete-current") {
-      const vault =
-        action === "delete-current"
-          ? currentVault
-          : myVaults.find((v) => String(v.id) === String(id));
+    } else if (action === "delete") {
+      const vault = myVaults.find((v) => String(v.id) === String(id));
       if (!vault) return;
       if (!confirm(`Hapus brankas "${vault.name}"? Link bagikan akan langsung mati.`)) return;
       try {
@@ -324,6 +311,15 @@ export function initVaults({
       } catch (err) {
         showToast(err.message || "Gagal menghapus repo", true);
       }
+    }
+  });
+
+  body?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest?.('.vault-slot-card[data-vault-action="open"]');
+    if (card && e.target === card) {
+      e.preventDefault();
+      card.click();
     }
   });
 
