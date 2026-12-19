@@ -69,11 +69,13 @@ export function initVaults({
   function openModal() {
     if (!modal) return;
     modal.classList.remove("hidden");
+    document.body.classList.add("vault-open"); // kunci scroll halaman di belakang
     renderList();
   }
 
   function closeModal() {
     modal?.classList.add("hidden");
+    document.body.classList.remove("vault-open");
     currentVault = null;
   }
 
