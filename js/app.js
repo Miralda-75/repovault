@@ -2,6 +2,9 @@ import { CONFIG } from "./config.js";
 import { db } from "./supabase-client.js";
 import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
+import { initBottomNav } from "./bottom-nav.js";
+import { initVaults } from "./vaults.js";
+import { escapeHtml, safeGithubUrl, buildGitCloneCmd } from "./security.js";
 
 // Jumlah repo yang ditampilkan sekali muncul (tombol "Lihat lebih" menambah sebanyak ini)
 const PAGE_SIZE = 50;
@@ -21,9 +24,35 @@ let state = {
 
 let searchTimer = null; // penunda pencarian (debounce)
 let currentFiltered = []; // hasil filter terakhir, dipakai tombol "Lihat lebih"
+let bottomNav = null;
+let vaults = null;
+let sharedModeActive = false;
 
 // Inisialisasi saat halaman dimuat
 document.addEventListener("DOMContentLoaded", async () => {
+  vaults = initVaults({
+    getRepos: () => state.repos,
+    getRole: () => state.role,
+    openAuth: () => {
+      document.getElementById("authModal")?.classList.remove("hidden");
+    },
+    showToast,
+    escapeHtml,
+    onExitShared: () => {
+      sharedModeActive = false;
+      loadRepositories();
+    }
+  });
+
+  bottomNav = initBottomNav({
+    onToggleAdmin: () => {
+      if (state.role !== "admin") return;
+      state.isAdminView = !state.isAdminView;
+      toggleAdminDashboard(state.isAdminView);
+    },
+    onOpenVaults: () => vaults.open()
+  });
+
   checkSavedAuth();
   setupEventListeners();
 
@@ -42,7 +71,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   );
 
-  await loadRepositories();
+  // Cek apakah dibuka lewat link Brankas Bersama (?b=<slug>)
+  const sharedSlug = new URLSearchParams(window.location.search).get("b");
+  if (sharedSlug && /^[a-z0-9]{8,16}$/.test(sharedSlug)) {
+    sharedModeActive = true;
+    await vaults.openShared(sharedSlug);
+  } else {
+    await loadRepositories();
+  }
 
   if (!sessionStorage.getItem("rv_session_logged")) {
     sessionStorage.setItem("rv_session_logged", "1");
@@ -89,7 +125,7 @@ function updateAuthUI() {
   } else if (state.role === "user") {
     authBtn.textContent = "Sign Out";
     addRepoBtn.classList.add("hidden");
-    roleBadge.textContent = state.userEmail.split("@")[0];
+    roleBadge.textContent = (state.userEmail || "User").split("@")[0];
     roleBadge.className = "role-badge user";
     brandTrigger.title = "RepoVault";
   } else {
@@ -99,7 +135,11 @@ function updateAuthUI() {
     roleBadge.className = "role-badge guest";
     brandTrigger.title = "RepoVault";
   }
-  if (state.repos.length) renderRepositories();
+
+  bottomNav?.refresh({ role: state.role, userEmail: state.userEmail });
+  vaults?.refresh();
+
+  if (state.repos.length && !sharedModeActive) renderRepositories();
 }
 
 // Stars disimpan sebagai teks ("78k+", "1.2k+", "950"), ubah ke angka buat diurutkan
@@ -147,26 +187,33 @@ function getFilteredRepos() {
 
 function repoCardHtml(repo) {
   const isPinned = state.role === "admin" ? repo.is_pinned : state.userBookmarks.includes(repo.id);
-  const cloneCmd = `git clone ${repo.url}.git`;
+  const safeUrl = safeGithubUrl(repo.url);
+  const repoId = escapeHtml(repo.id);
 
   return `
-      <article class="repo-card" data-id="${repo.id}">
+      <article class="repo-card" data-id="${repoId}">
         <div class="card-top">
           <span class="category-pill">${escapeHtml(repo.category)}</span>
           <div class="card-actions-top">
-            <button class="icon-btn pin-btn ${isPinned ? "pinned" : ""}" onclick="window.togglePin(${repo.id})" title="Pin Repo">★</button>
+            <button type="button" class="icon-btn pin-btn ${isPinned ? "pinned" : ""}" data-action="pin" data-id="${repoId}" title="Pin Repo" aria-label="Pin ${escapeHtml(repo.name)}">★</button>
             ${
               state.role === "admin"
-                ? `<button class="icon-btn" onclick="window.openEditModal(${repo.id})" title="Edit">✎</button>
-                   <button class="icon-btn danger" onclick="window.handleDeleteRepo(${repo.id})" title="Hapus">✕</button>`
+                ? `<button type="button" class="icon-btn" data-action="edit" data-id="${repoId}" title="Edit" aria-label="Edit ${escapeHtml(repo.name)}">✎</button>
+                   <button type="button" class="icon-btn danger" data-action="delete" data-id="${repoId}" title="Hapus" aria-label="Hapus ${escapeHtml(repo.name)}">✕</button>`
                 : ""
             }
           </div>
         </div>
 
-        <a href="${escapeHtml(repo.url)}" target="_blank" rel="noopener" class="repo-title">
-          <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
-        </a>
+        ${
+          safeUrl
+            ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="repo-title">
+                <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
+              </a>`
+            : `<span class="repo-title">
+                <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
+              </span>`
+        }
 
         <p class="repo-desc">${escapeHtml(repo.description || "")}</p>
 
@@ -175,11 +222,13 @@ function repoCardHtml(repo) {
         <div class="card-footer">
           <div class="repo-meta">
             <span class="lang-tag"><i class="dot"></i>${escapeHtml(repo.language || "Code")}</span>
-            <span class="star-tag">⭐ ${escapeHtml(repo.stars || "0")}</span>
+            <span class="star-tag">★ ${escapeHtml(repo.stars || "0")}</span>
           </div>
-          <button class="clone-btn" onclick="window.copyCloneCmd(this, ${repo.id}, '${escapeHtml(cloneCmd)}', ${repo.clone_count || 0})">
-            git clone
-          </button>
+          ${
+            safeUrl
+              ? `<button type="button" class="clone-btn" data-action="clone" data-id="${repoId}">git clone</button>`
+              : ""
+          }
         </div>
       </article>
     `;
@@ -237,8 +286,19 @@ function loadMoreRepos() {
   updateListMeta();
 }
 
-window.copyCloneCmd = async (btn, id, cmd, currentCount) => {
-  await navigator.clipboard.writeText(cmd);
+async function copyCloneCmd(btn, id) {
+  const repo = state.repos.find((r) => r.id === id);
+  if (!repo) return;
+  const cmd = buildGitCloneCmd(repo.url);
+  if (!cmd) return showToast("URL repository tidak valid", true);
+
+  try {
+    await navigator.clipboard.writeText(cmd);
+  } catch {
+    showToast("Gagal menyalin perintah", true);
+    return;
+  }
+
   const originalText = btn.textContent;
   btn.textContent = "Copied!";
   btn.classList.add("copied");
@@ -249,13 +309,12 @@ window.copyCloneCmd = async (btn, id, cmd, currentCount) => {
     btn.classList.remove("copied");
   }, 1800);
 
-  await db.incrementCloneCount(id, currentCount);
+  await db.incrementCloneCount(id);
   await db.logEvent("git_clone", cmd);
-  const target = state.repos.find((r) => r.id === id);
-  if (target) target.clone_count = (target.clone_count || 0) + 1;
-};
+  repo.clone_count = (repo.clone_count || 0) + 1;
+}
 
-window.togglePin = async (id) => {
+async function togglePin(id) {
   if (state.role === "admin") {
     const repo = state.repos.find((r) => r.id === id);
     if (!repo) return;
@@ -273,9 +332,9 @@ window.togglePin = async (id) => {
     localStorage.setItem("rv_user_bookmarks", JSON.stringify(state.userBookmarks));
   }
   renderRepositories();
-};
+}
 
-window.openEditModal = (id) => {
+function openEditModal(id) {
   const repo = state.repos.find((r) => r.id === id);
   if (!repo) return;
   state.editingRepoId = id;
@@ -289,9 +348,9 @@ window.openEditModal = (id) => {
   document.getElementById("repoDescInput").value = repo.description || "";
   document.getElementById("repoNotesInput").value = repo.notes || "";
   document.getElementById("repoModal").classList.remove("hidden");
-};
+}
 
-window.handleDeleteRepo = async (id) => {
+async function handleDeleteRepo(id) {
   if (!confirm("Hapus repository ini dari brankas secara permanen?")) return;
   try {
     await db.deleteRepo(id);
@@ -301,9 +360,15 @@ window.handleDeleteRepo = async (id) => {
   } catch (err) {
     showToast("Gagal menghapus: " + err.message, true);
   }
-};
+}
 
 function locateRepoInVault(repoId) {
+  if (sharedModeActive) {
+    window.history.replaceState({}, "", window.location.pathname);
+    document.getElementById("sharedVaultView")?.classList.add("hidden");
+    document.getElementById("vaultMainView")?.classList.remove("hidden");
+    sharedModeActive = false;
+  }
   if (state.isAdminView) {
     state.isAdminView = false;
     toggleAdminDashboard(false);
@@ -334,6 +399,25 @@ function locateRepoInVault(repoId) {
 }
 
 function setupEventListeners() {
+  // Event delegation untuk semua tombol aksi di dalam #repoGrid (tanpa inline onclick)
+  document.getElementById("repoGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const id = Number(btn.dataset.id);
+    if (!Number.isFinite(id)) return;
+
+    if (action === "clone") {
+      copyCloneCmd(btn, id);
+    } else if (action === "pin") {
+      togglePin(id);
+    } else if (action === "edit" && state.role === "admin") {
+      openEditModal(id);
+    } else if (action === "delete" && state.role === "admin") {
+      handleDeleteRepo(id);
+    }
+  });
+
   // Klik Logo Brankas Kiri Atas -> Masuk/Keluar Admin Panel (jika Owner), atau reload (jika Guest)
   document.getElementById("brandSecretTrigger").addEventListener("click", () => {
     if (state.role === "admin") {
@@ -376,6 +460,7 @@ function setupEventListeners() {
 
   // Tombol Auth (Sign In / Sign Out)
   document.getElementById("authBtn").addEventListener("click", async () => {
+    bottomNav?.closeMySheet?.();
     if (state.role !== "guest") {
       await db.signOutUser();
       state.role = "guest";
@@ -398,6 +483,12 @@ function setupEventListeners() {
 
     try {
       if (mode === "signup") {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
+          return showToast("Format email tidak valid.", true);
+        }
+        if (passInput.length < 10) {
+          return showToast("Kata sandi minimal 10 karakter.", true);
+        }
         await db.signUpUser(emailInput, passInput);
         showToast("Pendaftaran berhasil! Silakan Sign In.");
       } else {
@@ -413,7 +504,7 @@ function setupEventListeners() {
 
         if (isOwner) {
           await db.logEvent("admin_login", "Verified Owner Login");
-          showToast("⚡ Owner Verified! Klik logo brankas untuk buka Console.");
+          showToast("Owner Verified! Buka Console lewat logo atau menu My.");
         } else {
           showToast(`Masuk sebagai ${user.email}`);
         }
@@ -470,7 +561,7 @@ function setupEventListeners() {
     } catch (err) {
       showToast(err.message, true);
     } finally {
-      btn.textContent = "⚡ Fetch Info";
+      btn.textContent = "Fetch Info";
       btn.disabled = false;
     }
   });
@@ -478,8 +569,14 @@ function setupEventListeners() {
   // Submit Form Add/Edit Repo
   document.getElementById("repoForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const rawUrl = document.getElementById("repoUrlInput").value.trim();
+    const validatedUrl = safeGithubUrl(rawUrl);
+    if (!validatedUrl) {
+      return showToast("URL harus diawali https://github.com/owner/repo", true);
+    }
+
     const payload = {
-      url: document.getElementById("repoUrlInput").value.trim(),
+      url: validatedUrl,
       name: document.getElementById("repoNameInput").value.trim(),
       owner: document.getElementById("repoOwnerInput").value.trim(),
       category: document.getElementById("repoCategoryInput").value,
@@ -549,8 +646,8 @@ async function renderAdminStats() {
         return `
         <div class="bar-col">
           <span class="bar-val">${day.visitors}</span>
-          <div class="bar-fill" style="height: ${heightPct}%" title="${day.date}: ${day.visitors} visitors, ${day.clones} clones"></div>
-          <span class="bar-label">${day.label}</span>
+          <div class="bar-fill" style="height: ${heightPct}%" title="${escapeHtml(day.date)}: ${day.visitors} visitors, ${day.clones} clones"></div>
+          <span class="bar-label">${escapeHtml(day.label)}</span>
         </div>
       `;
       })
@@ -589,12 +686,4 @@ function showToast(msg, isError = false) {
   toast.textContent = msg;
   toast.className = `toast show ${isError ? "error" : ""}`;
   setTimeout(() => toast.classList.remove("show"), 2600);
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
