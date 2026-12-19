@@ -1277,6 +1277,14 @@ a.vault-item-name:hover {
   display: block;
   padding: 0;
   background: var(--paper);
+  /* dvh mengikuti tinggi layar yang sebenarnya saat bar alamat browser muncul/hilang,
+     supaya bagian bawah tidak telat digambar */
+  height: 100vh;
+  height: 100dvh;
+}
+/* Halaman katalog di belakang tidak boleh ikut ter-scroll saat brankas terbuka */
+body.vault-open {
+  overflow: hidden;
 }
 .vault-fullscreen .modal-card {
   max-width: none;
@@ -1287,6 +1295,7 @@ a.vault-item-name:hover {
   border-radius: 0;
   padding: 0 5% calc(2rem + env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 /* Isi dibatasi lebarnya supaya tetap enak dibaca di layar lebar */
