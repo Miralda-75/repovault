@@ -43,19 +43,13 @@ export function initVaults({
   openAuth = () => {},
   showToast = () => {},
   escapeHtml = (s) => String(s ?? ""),
-  onExitShared = () => {}
+  onExitShared = () => {},
+  onStartPick = () => {}
 } = {}) {
   const modal = document.getElementById("vaultsModal");
   const body = document.getElementById("vaultsModalBody");
   const titleEl = document.getElementById("vaultsModalTitle");
   const closeBtn = document.getElementById("closeVaultsModalBtn");
-
-  const pickerModal = document.getElementById("vaultPickerModal");
-  const pickerList = document.getElementById("vaultPickerList");
-  const pickerSearch = document.getElementById("vaultPickerSearch");
-  const pickerCount = document.getElementById("vaultPickerCount");
-  const pickerSaveBtn = document.getElementById("vaultPickerSaveBtn");
-  const closePickerBtn = document.getElementById("closeVaultPickerBtn");
 
   const sharedSection = document.getElementById("sharedVaultView");
   const mainSection = document.getElementById("vaultMainView");
@@ -64,7 +58,6 @@ export function initVaults({
   let currentVault = null;
   let currentItems = [];
   let myVaults = [];
-  let selectedRepoIds = new Set();
 
   function openModal() {
     if (!modal) return;
@@ -77,11 +70,6 @@ export function initVaults({
     modal?.classList.add("hidden");
     document.body.classList.remove("vault-open");
     currentVault = null;
-  }
-
-  function closePicker() {
-    pickerModal?.classList.add("hidden");
-    selectedRepoIds.clear();
   }
 
   // Tombol bagikan langsung menyalin link ke clipboard (tanpa menu pilih aplikasi)
@@ -222,45 +210,6 @@ export function initVaults({
     `;
   }
 
-  function renderPickerList() {
-    if (!pickerList || !pickerCount || !pickerSaveBtn || !currentVault) return;
-    const existingIds = new Set(currentItems.map((i) => String(i.repo_id)));
-    const remaining = Math.max(0, MAX_ITEMS - currentItems.length);
-    const q = (pickerSearch?.value || "").trim().toLowerCase();
-
-    const filtered = getRepos().filter((r) => {
-      if (existingIds.has(String(r.id))) return false;
-      if (!q) return true;
-      return `${r.name} ${r.owner} ${r.language || ""} ${r.category || ""}`.toLowerCase().includes(q);
-    });
-
-    pickerCount.textContent = `Dipilih ${selectedRepoIds.size}/${remaining} slot tersisa`;
-    pickerSaveBtn.disabled = selectedRepoIds.size === 0;
-
-    const shown = filtered.slice(0, 60);
-    if (!shown.length) {
-      pickerList.innerHTML = `<div class="empty-state" style="padding:1.25rem 0;">Tidak ada repo yang cocok.</div>`;
-      return;
-    }
-
-    pickerList.innerHTML = shown
-      .map((r) => {
-        const rid = String(r.id);
-        const checked = selectedRepoIds.has(rid);
-        const disabled = !checked && selectedRepoIds.size >= remaining;
-        return `
-          <label class="vault-picker-row ${disabled ? "is-disabled" : ""}">
-            <input type="checkbox" data-picker-id="${escapeHtml(rid)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
-            <div class="vault-item-info">
-              <strong class="vault-item-name">${escapeHtml(r.name)}</strong>
-              <span class="vault-slot-meta">${escapeHtml(r.owner)} · ${escapeHtml(r.language || "—")} · ${escapeHtml(r.stars || "0")}</span>
-            </div>
-          </label>
-        `;
-      })
-      .join("");
-  }
-
   // Event delegation di dalam modal Brankas
   body?.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-vault-action]");
@@ -297,10 +246,11 @@ export function initVaults({
         showToast(err.message || "Gagal menghapus brankas", true);
       }
     } else if (action === "open-picker") {
-      selectedRepoIds.clear();
-      if (pickerSearch) pickerSearch.value = "";
-      renderPickerList();
-      pickerModal?.classList.remove("hidden");
+      if (!currentVault) return;
+      const vault = currentVault;
+      const existingRepoIds = currentItems.map((i) => Number(i.repo_id)).filter(Number.isFinite);
+      closeModal();
+      onStartPick({ vault, existingRepoIds, maxItems: MAX_ITEMS });
     } else if (action === "remove-item") {
       const itemId = Number(btn.getAttribute("data-item-id"));
       if (!Number.isFinite(itemId)) return;
@@ -344,39 +294,9 @@ export function initVaults({
     }
   });
 
-  // Event pemilih repo
-  pickerSearch?.addEventListener("input", renderPickerList);
-  pickerList?.addEventListener("change", (e) => {
-    const cb = e.target.closest("[data-picker-id]");
-    if (!cb) return;
-    const rid = cb.getAttribute("data-picker-id");
-    if (cb.checked) selectedRepoIds.add(rid);
-    else selectedRepoIds.delete(rid);
-    renderPickerList();
-  });
-
-  pickerSaveBtn?.addEventListener("click", async () => {
-    if (!currentVault || selectedRepoIds.size === 0) return;
-    pickerSaveBtn.disabled = true;
-    try {
-      const ids = Array.from(selectedRepoIds).map((x) => Number(x)).filter(Number.isFinite);
-      await db.addVaultItems(currentVault.id, ids);
-      showToast(`${ids.length} repo ditambahkan`);
-      closePicker();
-      await openDetail(currentVault);
-    } catch (err) {
-      showToast(err.message || "Gagal menambahkan repo", true);
-      pickerSaveBtn.disabled = false;
-    }
-  });
-
   closeBtn?.addEventListener("click", closeModal);
   modal?.addEventListener("click", (e) => {
     if (e.target === modal) closeModal();
-  });
-  closePickerBtn?.addEventListener("click", closePicker);
-  pickerModal?.addEventListener("click", (e) => {
-    if (e.target === pickerModal) closePicker();
   });
 
   // Tampilan Brankas Bersama (?b=<slug>)
@@ -489,6 +409,12 @@ export function initVaults({
         renderList();
       }
     },
-    openShared
+    openShared,
+    async reopenDetail(vault) {
+      if (!modal || !vault) return;
+      modal.classList.remove("hidden");
+      document.body.classList.add("vault-open");
+      await openDetail(vault);
+    }
   };
 }

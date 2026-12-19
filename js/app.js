@@ -27,6 +27,7 @@ let currentFiltered = []; // hasil filter terakhir, dipakai tombol "Lihat lebih"
 let bottomNav = null;
 let vaults = null;
 let sharedModeActive = false;
+let pickMode = null; // null, atau { vault, existing:Set, max, selected:Set, saving } saat memilih repo untuk brankas
 
 // Inisialisasi saat halaman dimuat
 document.addEventListener("DOMContentLoaded", async () => {
@@ -41,7 +42,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     onExitShared: () => {
       sharedModeActive = false;
       loadRepositories();
-    }
+    },
+    onStartPick: (info) => startPickMode(info)
   });
 
   bottomNav = initBottomNav({
@@ -50,11 +52,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       state.isAdminView = !state.isAdminView;
       toggleAdminDashboard(state.isAdminView);
     },
-    onOpenVaults: () => vaults.open()
+    onOpenVaults: () => {
+      // Sedang memilih repo: konfirmasi dulu kalau ada pilihan, lalu keluar dari mode pilih
+      if (pickMode && !leavePickMode()) return;
+      vaults.open();
+    }
   });
 
   checkSavedAuth();
   setupEventListeners();
+  initPickUI();
 
   initTrelonsAgent(
     () => state.repos,
@@ -190,14 +197,28 @@ function repoCardHtml(repo) {
   const safeUrl = safeGithubUrl(repo.url);
   const repoId = escapeHtml(repo.id);
 
+  // Mode pilih repo untuk brankas
+  const picking = Boolean(pickMode);
+  const numId = Number(repo.id);
+  const locked = picking && pickMode.existing.has(numId);
+  const picked = picking && (locked || pickMode.selected.has(numId));
+  const noSlot = picking && !picked && pickMode.selected.size >= pickSlots();
+  const pickToggleHtml = picking
+    ? `<label class="pick-toggle ${locked ? "is-locked" : ""}" title="${locked ? "Sudah di brankas" : "Pilih repo ini"}">
+         <input type="checkbox" class="pick-check" data-action="pick" data-id="${repoId}" aria-label="Pilih ${escapeHtml(repo.name)}" ${picked ? "checked" : ""} ${locked || noSlot ? "disabled" : ""}>
+         <span class="pick-box" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+       </label>`
+    : "";
+
   return `
-      <article class="repo-card" data-id="${repoId}">
+      <article class="repo-card${picked ? " is-picked" : ""}${locked ? " is-locked" : ""}" data-id="${repoId}">
         <div class="card-top">
-          <span class="category-pill">${escapeHtml(repo.category)}</span>
+          <span class="category-pill">${escapeHtml(repo.category)}${locked ? ` <span class="pick-locked-note">· sudah di brankas</span>` : ""}</span>
           <div class="card-actions-top">
+            ${pickToggleHtml}
             <button type="button" class="icon-btn pin-btn ${isPinned ? "pinned" : ""}" data-action="pin" data-id="${repoId}" title="Pin Repo" aria-label="Pin ${escapeHtml(repo.name)}">★</button>
             ${
-              state.role === "admin"
+              state.role === "admin" && !picking
                 ? `<button type="button" class="icon-btn" data-action="edit" data-id="${repoId}" title="Edit" aria-label="Edit ${escapeHtml(repo.name)}">✎</button>
                    <button type="button" class="icon-btn danger" data-action="delete" data-id="${repoId}" title="Hapus" aria-label="Hapus ${escapeHtml(repo.name)}">✕</button>`
                 : ""
@@ -407,7 +428,9 @@ function setupEventListeners() {
     const id = Number(btn.dataset.id);
     if (!Number.isFinite(id)) return;
 
-    if (action === "clone") {
+    if (action === "pick") {
+      togglePick(btn);
+    } else if (action === "clone") {
       copyCloneCmd(btn, id);
     } else if (action === "pin") {
       togglePin(id);
@@ -462,6 +485,7 @@ function setupEventListeners() {
   document.getElementById("authBtn").addEventListener("click", async () => {
     bottomNav?.closeMySheet?.();
     if (state.role !== "guest") {
+      if (pickMode) exitPickMode();
       await db.signOutUser();
       state.role = "guest";
       state.userEmail = null;
@@ -614,6 +638,164 @@ function setupEventListeners() {
       document.getElementById("repoModal").classList.add("hidden");
     });
   });
+}
+
+/* ================= MODE PILIH REPO UNTUK BRANKAS ================= */
+
+const CHECK_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+
+// Sisa slot = batas brankas dikurangi repo yang sudah ada di dalamnya
+function pickSlots() {
+  return pickMode ? Math.max(0, pickMode.max - pickMode.existing.size) : 0;
+}
+
+// Bar atas + tombol ceklis kanan bawah dibuat lewat JS (tanpa ubah index.html)
+function initPickUI() {
+  const bar = document.createElement("div");
+  bar.id = "pickBar";
+  bar.className = "pick-bar hidden";
+  bar.innerHTML = `
+    <div class="pick-bar-info">
+      <span class="pick-bar-label">Menambah ke</span>
+      <strong id="pickBarName"></strong>
+    </div>
+    <span id="pickBarCount" class="repo-count"></span>
+    <button type="button" id="pickCancelBtn" class="btn btn-ghost btn-sm">Batal</button>
+  `;
+  document.querySelector(".navbar")?.insertAdjacentElement("afterend", bar);
+
+  const fab = document.createElement("button");
+  fab.type = "button";
+  fab.id = "pickFab";
+  fab.className = "pick-fab hidden";
+  fab.innerHTML = `${CHECK_SVG}<span id="pickFabCount">0</span>`;
+  document.body.appendChild(fab);
+
+  document.getElementById("pickCancelBtn").addEventListener("click", cancelPickMode);
+  fab.addEventListener("click", confirmPickMode);
+}
+
+async function startPickMode({ vault, existingRepoIds = [], maxItems = 10 } = {}) {
+  if (!vault) return;
+  const existing = new Set(existingRepoIds.map(Number));
+  if (existing.size >= maxItems) {
+    showToast("Brankas sudah penuh.", true);
+    vaults?.reopenDetail(vault);
+    return;
+  }
+
+  // Pastikan yang tampil adalah katalog utama (bukan tampilan brankas bersama / Owner Console)
+  if (sharedModeActive) {
+    window.history.replaceState({}, "", window.location.pathname);
+    document.getElementById("sharedVaultView")?.classList.add("hidden");
+    document.getElementById("vaultMainView")?.classList.remove("hidden");
+    sharedModeActive = false;
+    await loadRepositories();
+  }
+  if (state.isAdminView) {
+    state.isAdminView = false;
+    await toggleAdminDashboard(false);
+  }
+  if (!state.repos.length) await loadRepositories();
+
+  pickMode = { vault, existing, max: maxItems, selected: new Set(), saving: false };
+  document.body.classList.add("picking");
+
+  const bar = document.getElementById("pickBar");
+  const navH = document.querySelector(".navbar")?.offsetHeight;
+  if (navH) document.documentElement.style.setProperty("--nav-h", navH + "px");
+  document.getElementById("pickBarName").textContent = vault.name || "Brankas";
+  bar.classList.remove("hidden");
+  document.getElementById("pickFab").classList.remove("hidden");
+
+  renderRepositories();
+  updatePickUI();
+  window.scrollTo({ top: 0 });
+}
+
+// Perbarui penghitung, tombol ceklis, dan status disabled checkbox tanpa menggambar ulang daftar
+function updatePickUI() {
+  if (!pickMode) return;
+  const n = pickMode.selected.size;
+  const slots = pickSlots();
+  const fab = document.getElementById("pickFab");
+
+  document.getElementById("pickFabCount").textContent = String(n);
+  fab.disabled = n === 0 || pickMode.saving;
+  fab.setAttribute("aria-label", n ? `Tambahkan ${n} repo ke brankas` : "Belum ada repo dipilih");
+  document.getElementById("pickBarCount").textContent = `${n}/${slots}`;
+
+  const full = n >= slots;
+  document.querySelectorAll("#repoGrid .pick-check").forEach((cb) => {
+    const id = Number(cb.dataset.id);
+    if (pickMode.existing.has(id)) return;
+    cb.disabled = !cb.checked && full;
+  });
+}
+
+function togglePick(input) {
+  if (!pickMode || pickMode.saving) return;
+  const id = Number(input.dataset.id);
+  if (!Number.isFinite(id) || pickMode.existing.has(id)) return;
+
+  if (input.checked) {
+    if (pickMode.selected.size >= pickSlots()) {
+      input.checked = false;
+      showToast("Slot brankas sudah penuh.", true);
+      return;
+    }
+    pickMode.selected.add(id);
+  } else {
+    pickMode.selected.delete(id);
+  }
+  input.closest(".repo-card")?.classList.toggle("is-picked", input.checked);
+  updatePickUI();
+}
+
+function exitPickMode() {
+  pickMode = null;
+  document.body.classList.remove("picking");
+  document.getElementById("pickBar")?.classList.add("hidden");
+  document.getElementById("pickFab")?.classList.add("hidden");
+  if (!sharedModeActive) renderRepositories();
+}
+
+// Dipakai saat user pindah ke menu lain: minta konfirmasi bila ada pilihan, lalu keluar dari mode pilih
+function leavePickMode() {
+  if (!pickMode) return true;
+  const n = pickMode.selected.size;
+  if (n > 0 && !confirm(`Batalkan ${n} pilihan repo?`)) return false;
+  exitPickMode();
+  return true;
+}
+
+function cancelPickMode() {
+  if (!pickMode || pickMode.saving) return;
+  const vault = pickMode.vault;
+  if (!leavePickMode()) return;
+  vaults?.reopenDetail(vault);
+}
+
+async function confirmPickMode() {
+  if (!pickMode || pickMode.saving || pickMode.selected.size === 0) return;
+  const { vault } = pickMode;
+  const ids = Array.from(pickMode.selected);
+  pickMode.saving = true;
+  updatePickUI();
+
+  try {
+    await db.addVaultItems(vault.id, ids);
+  } catch (err) {
+    // Gagal simpan: tetap di mode pilih, pilihan user tidak dihapus
+    if (pickMode) pickMode.saving = false;
+    updatePickUI();
+    showToast(err.message || "Gagal menambahkan repo ke brankas", true);
+    return;
+  }
+
+  exitPickMode();
+  showToast(`${ids.length} repo ditambahkan ke brankas`);
+  await vaults?.reopenDetail(vault);
 }
 
 async function toggleAdminDashboard(show) {
