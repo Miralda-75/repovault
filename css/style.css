@@ -1333,34 +1333,6 @@ body.vault-open {
   width: 40px;
   height: 40px;
 }
-/* Pemilih repo muncul di atas layar penuh brankas */
-.modal-backdrop.vault-picker-layer {
-  z-index: 110;
-}
-
-.vault-picker-list {
-  max-height: 280px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.vault-picker-row {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  padding: 0.55rem 0.65rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-
-.vault-picker-row.is-disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .shared-vault-header {
   display: flex;
   justify-content: space-between;
@@ -1431,4 +1403,150 @@ body.vault-open {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ============ MODE PILIH REPO (menambah repo ke brankas dari halaman utama) ============ */
+.pick-bar {
+  position: sticky;
+  top: var(--nav-h, 64px);
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 5%;
+  background: var(--paper-2);
+  border-bottom: 1px solid var(--ink);
+}
+.pick-bar-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.pick-bar-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.pick-bar-info strong {
+  font-size: var(--text-sm);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick-bar .repo-count {
+  flex-shrink: 0;
+}
+
+/* Checkbox di kartu repo */
+.pick-toggle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: -6px 0;
+  cursor: pointer;
+}
+.pick-check {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.pick-box {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--ink);
+  border-radius: var(--radius);
+  color: transparent;
+  background: transparent;
+  transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+.pick-box svg {
+  width: 16px;
+  height: 16px;
+}
+.pick-check:checked + .pick-box {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.pick-check:focus-visible + .pick-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.pick-check:disabled,
+.pick-toggle.is-locked {
+  cursor: not-allowed;
+}
+.pick-check:disabled:not(:checked) + .pick-box {
+  opacity: 0.35;
+}
+.repo-card.is-locked .pick-box {
+  opacity: 0.55;
+}
+.repo-card.is-picked {
+  border-top-color: var(--accent);
+}
+.pick-locked-note {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--accent);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Tombol bulat kanan bawah: simpan semua pilihan ke brankas */
+.pick-fab {
+  position: fixed;
+  right: 1.25rem;
+  bottom: calc(64px + env(safe-area-inset-bottom) + 1rem);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 64px;
+  height: 64px;
+  padding: 0 1rem;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: opacity var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+.pick-fab svg {
+  width: 22px;
+  height: 22px;
+}
+.pick-fab:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.pick-fab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.pick-fab:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+/* Tombol Add Repo milik admin disembunyikan selama mode pilih (posisinya sama dengan tombol ceklis) */
+body.picking .floating-dock {
+  display: none;
 }
