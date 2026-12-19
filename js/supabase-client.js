@@ -85,17 +85,26 @@ export const db = {
     if (!session?.user) throw new Error("Silakan Sign In dulu.");
     const { data, error } = await supabase
       .from("vaults")
-      .select("id, name, slug, created_at, vault_items(count)")
-      .eq("user_id", session.user.id)
-      .order("created_at", { ascending: true });
+      .select("*")
+      .eq("owner_id", session.user.id);
     if (error) throw error;
-    return (data || []).map((v) => ({
-      id: v.id,
-      name: v.name,
-      slug: v.slug,
-      created_at: v.created_at,
-      item_count: v.vault_items?.[0]?.count ?? 0
-    }));
+    const vaults = data || [];
+
+    // Hitung isi tiap brankas (tanpa bergantung pada relasi foreign key)
+    const counts = {};
+    if (vaults.length) {
+      const { data: items, error: itemsError } = await supabase
+        .from("vault_items")
+        .select("vault_id")
+        .in("vault_id", vaults.map((v) => v.id));
+      if (itemsError) throw itemsError;
+      (items || []).forEach((i) => {
+        counts[i.vault_id] = (counts[i.vault_id] || 0) + 1;
+      });
+    }
+    return vaults
+      .map((v) => ({ ...v, item_count: counts[v.id] || 0 }))
+      .sort((x, y) => String(x.created_at || "").localeCompare(String(y.created_at || "")));
   },
 
   async createVault(name) {
@@ -106,7 +115,7 @@ export const db = {
       .join("");
     const { data, error } = await supabase
       .from("vaults")
-      .insert([{ name, slug, user_id: session.user.id }])
+      .insert([{ name, slug, owner_id: session.user.id }])
       .select()
       .single();
     if (error) throw error;
