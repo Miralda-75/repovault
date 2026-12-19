@@ -1272,6 +1272,51 @@ a.vault-item-name:hover {
   gap: 0.5rem;
 }
 
+/* --- BRANKAS PRIBADI: layar penuh (bukan popup) --- */
+.modal-backdrop.vault-fullscreen {
+  display: block;
+  padding: 0;
+  background: var(--paper);
+}
+.vault-fullscreen .modal-card {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0 5% calc(2rem + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+/* Isi dibatasi lebarnya supaya tetap enak dibaca di layar lebar */
+.vault-fullscreen .modal-card > * {
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+}
+/* Judul tetap terlihat saat daftar di-scroll */
+.vault-fullscreen .modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  padding-top: calc(1rem + env(safe-area-inset-top));
+  margin-bottom: 1.25rem;
+}
+.vault-fullscreen .modal-head h3 {
+  font-size: var(--text-xl, 1.5rem);
+}
+/* Tombol tutup lebih besar di layar penuh (mudah ditekan jempol) */
+.vault-fullscreen .modal-head .icon-btn {
+  width: 40px;
+  height: 40px;
+}
+/* Pemilih repo muncul di atas layar penuh brankas */
+.modal-backdrop.vault-picker-layer {
+  z-index: 110;
+}
+
 .vault-picker-list {
   max-height: 280px;
   overflow-y: auto;
