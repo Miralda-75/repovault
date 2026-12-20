@@ -154,13 +154,14 @@ async function requestModel(apiKey, model, messages) {
 
 const STOP = new Set([
   "yang", "dan", "atau", "untuk", "dengan", "dari", "ini", "itu", "ada", "apa", "apakah", "bisa", "tolong",
-  "mau", "ingin", "cari", "carikan", "berikan", "kasih", "minta", "saya", "aku", "kamu", "dong", "nih", "deh",
+  "mau", "ingin", "cari", "carikan", "cariin", "berikan", "kasih", "minta", "saya", "aku", "kamu", "dong", "nih", "deh",
   "the", "and", "for", "with", "you", "can", "please", "repo", "repository", "rekomendasi", "rekomendasikan",
   "buat", "di", "ke", "halo", "hai", "hi", "hello"
 ]);
 const ALIAS = {
   komponen: "components", gratis: "free", belajar: "learning", pelajari: "learning",
-  alat: "tools", perkakas: "tools", tampilan: "ui", desain: "design"
+  alat: "tools", perkakas: "tools", tampilan: "ui", desain: "design",
+  pemula: ["beginner", "learning"]
 };
 
 const tokenize = (s) =>
@@ -171,7 +172,7 @@ const tokHit = (arr, t) =>
 
 function pickCatalog(catalog, queryText, max) {
   const q = new Set();
-  tokenize(queryText).forEach((t) => { q.add(t); if (ALIAS[t]) q.add(ALIAS[t]); });
+  tokenize(queryText).forEach((t) => { q.add(t); if (ALIAS[t]) [].concat(ALIAS[t]).forEach((a) => q.add(a)); });
 
   const scored = catalog
     .map((r) => {
@@ -199,6 +200,225 @@ function categorySummary(catalog) {
   const counts = {};
   catalog.forEach((r) => { if (r.category) counts[r.category] = (counts[r.category] || 0) + 1; });
   return Object.entries(counts).map(([k, v]) => `${k}(${v})`).join(", ").slice(0, 300);
+}
+
+/* ================= PENCARIAN VAULT (disaring di server, bukan oleh LLM) ================= */
+
+const SEARCH_MAX = 10;
+
+// Samakan teks: huruf kecil, buang spasi dan semua tanda (- _ . / dll). "Open Claw" = "open-claw" = "OpenClaw".
+const normKey = (s) => String(s ?? "").normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+// Stars disimpan sebagai teks ("78k+", "1.2k+", "950"), ubah ke angka dulu sebelum diurutkan
+function parseStars(value) {
+  const s = String(value ?? "").toLowerCase().replace(/[,\s+]/g, "");
+  const m = s.match(/^(\d+(?:\.\d+)?)([km])?/);
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  return Math.round(m[2] === "m" ? n * 1e6 : m[2] === "k" ? n * 1e3 : n);
+}
+
+// Bintang terbanyak dulu; kalau sama, urut nama biar hasilnya stabil
+const byStarsDesc = (a, b) =>
+  parseStars(b.stars) - parseStars(a.stars) || String(a.name).localeCompare(String(b.name));
+
+const SEARCH_FILLER = new Set([
+  "repo", "repos", "repository", "repositori", "yang", "bernama", "namanya", "nama", "berjudul", "judulnya",
+  "dong", "donk", "deh", "nih", "tuh", "ya", "yah", "sih", "lah", "kan", "aja", "saja", "tolong", "please", "pls",
+  "plis", "mohon", "coba", "dulu", "di", "dalam", "vault", "brankas", "ini", "itu", "gak", "nggak", "ga", "ada",
+  "dengan", "si", "kak", "bang", "min", "bisa", "bisakah", "nya"
+]);
+
+// Ambil kandidat (nama repo / nama owner) dari potongan kalimat: buang kata isian & tanda baca di ujung kata
+function candidateFrom(text) {
+  return String(text || "")
+    .split(/\s+/)
+    .map((t) => t.replace(/^[^\p{L}\p{N}@]+|[^\p{L}\p{N}]+$/gu, "").replace(/^@/, ""))
+    .filter((t) => t && !SEARCH_FILLER.has(t.toLowerCase()))
+    .join(" ")
+    .trim();
+}
+
+const OWNER_STRONG =
+  /\b(?:(?:dibuat|dibikin|dibangun|dikembangkan)\s+(?:oleh|sama|ama)|buatan|bikinan|pembuat(?:nya)?|author|created\s+by|made\s+by|built\s+by)\b/i;
+const OWNER_WEAK = /\b(?:milik|punya(?:nya)?|karya|owner|by|dari\s+(?:owner|akun|user|developer|dev|github))\b/i;
+const OWNER_CUT = /\s+(?:yang|di|dan|dengan|paling|urut|terbanyak|dong|donk|deh|nih|ya|yah|aja|saja)\b/i;
+
+// Cari semua repo milik owner yang namanya cocok. Exact lebih diutamakan; kalau tidak ada baru yang mengandung.
+function findByOwner(catalog, cand, exactOnly = false) {
+  const key = normKey(cand);
+  if (!key) return null;
+  const owners = new Map(); // key -> nama asli
+  for (const r of catalog) {
+    const ok = normKey(r.owner);
+    if (ok && !owners.has(ok)) owners.set(ok, r.owner);
+  }
+  let hit = owners.has(key) ? [key] : [];
+  if (!hit.length && !exactOnly && key.length >= 3) {
+    hit = [...owners.keys()].filter((ok) => ok.includes(key) || (ok.length >= 3 && key.includes(ok)));
+  }
+  if (!hit.length) return null;
+  const set = new Set(hit);
+  const all = catalog.filter((r) => set.has(normKey(r.owner))).sort(byStarsDesc);
+  return {
+    mode: "owner",
+    label: owners.get(hit[0]),
+    total: all.length,
+    repos: all.slice(0, SEARCH_MAX)
+  };
+}
+
+// Cari berdasarkan nama repo. Nama yang PERSIS sama (setelah dinormalisasi) ditaruh paling atas.
+function findByName(catalog, cand, exactOnly = false) {
+  const key = normKey(cand);
+  // Kata terlalu pendek ("ai", "ui", "go") dianggap topik, bukan nama repo -> biar ditangani alur LLM lama
+  if (!key || key.length < 3) return null;
+  const exact = [];
+  const partial = [];
+  for (const r of catalog) {
+    const rk = normKey(r.name);
+    if (!rk) continue;
+    if (rk === key || normKey(r.owner) + rk === key) exact.push(r);
+    else if (!exactOnly && rk.includes(key)) partial.push(r);
+  }
+  if (!exact.length && !partial.length) return null;
+  exact.sort(byStarsDesc);
+  partial.sort(byStarsDesc);
+  return {
+    mode: "name",
+    label: cand,
+    total: exact.length + partial.length,
+    exactCount: exact.length,
+    repos: [...exact, ...partial].slice(0, SEARCH_MAX)
+  };
+}
+
+// Kembalikan null kalau pesan bukan pencarian by owner / by nama / top bintang -> alur lama (LLM) tetap jalan
+function detectVaultSearch(catalog, message) {
+  const text = String(message || "").trim();
+  if (!text || !catalog.length) return null;
+
+  // 1) Berdasarkan pembuat / owner
+  const strong = OWNER_STRONG.exec(text);
+  const weak = strong ? null : OWNER_WEAK.exec(text);
+  const om = strong || weak;
+  if (om) {
+    let rest = text.slice(om.index + om[0].length).replace(/^\s*(?:nya\b|:|-)?\s*/i, "");
+    rest = rest.replace(/^(?:github|akun|user|owner)\b\s*/i, "");
+    const cut = OWNER_CUT.exec(rest);
+    if (cut) rest = rest.slice(0, cut.index);
+    const cand = candidateFrom(rest);
+    if (cand) {
+      const found = findByOwner(catalog, cand);
+      if (found) return found;
+      if (strong) return { mode: "owner", label: cand, total: 0, repos: [], notFound: true };
+    }
+  }
+
+  const tokens = text.split(/\s+/).filter(Boolean);
+
+  // 2) Repo dengan bintang terbanyak / terpopuler (hanya untuk pesan pendek, supaya tidak menyerobot pencarian topik)
+  const asksStars = /\b(?:bintang|stars?)\b/i.test(text) && /\b(?:terbanyak|paling\s+banyak|tertinggi|terbesar|teratas|top)\b/i.test(text);
+  const asksPopular = /\b(?:terpopuler|populer|popular|terfavorit|favorit)\b/i.test(text) && /\brepo(?:s|sitory|sitori)?\b/i.test(text);
+  if (tokens.length <= 6 && (asksStars || asksPopular)) {
+    const all = [...catalog].sort(byStarsDesc);
+    return { mode: "stars", label: "", total: all.length, repos: all.slice(0, SEARCH_MAX) };
+  }
+
+  // 3) Berdasarkan nama repo
+  const tm = /\b(?:cari(?:in|kan|kn)?|search|find|temukan|temuin)\b/i.exec(text);
+  if (tm) {
+    let cand = candidateFrom(text.slice(tm.index + tm[0].length));
+    if (!cand) cand = candidateFrom(text.slice(0, tm.index));
+    if (cand) {
+      const byName = findByName(catalog, cand);
+      if (byName) return byName;
+      const byOwner = findByOwner(catalog, cand, true); // "cariin microsoft" -> repo milik owner microsoft
+      if (byOwner) return byOwner;
+    }
+    return null;
+  }
+
+  // Pesan pendek tanpa kata "cari" tapi persis sama dengan nama repo (mis. "openclaw", "open claw")
+  const bare = candidateFrom(text);
+  if (bare && bare.split(/\s+/).length <= 4) return findByName(catalog, bare, true);
+  return null;
+}
+
+function fallbackSearchReply(s) {
+  const shown = s.repos.length;
+  const trimmed = s.total > shown ? `${shown} teratas dari ${s.total}` : `${shown}`;
+  if (s.mode === "owner") {
+    if (s.notFound) return `Belum ada repo dari "${s.label}" di RepoVault. Coba cek lagi penulisan nama ownernya.`;
+    return `Ketemu ${trimmed} repo dari ${s.label} di vault, diurutkan dari bintang terbanyak.`;
+  }
+  if (s.mode === "stars") return `Ini ${shown} repo dengan bintang terbanyak di vault.`;
+  if (s.exactCount) {
+    const rest = s.total - s.exactCount;
+    return `Ketemu repo bernama ${s.label} di vault` +
+      (rest > 0 ? `, ditambah ${rest > shown - s.exactCount ? "beberapa" : rest} repo dengan nama mirip` : "") +
+      `. Urutannya: yang namanya persis sama dulu, lalu bintang terbanyak.`;
+  }
+  return `Nggak ada yang persis bernama ${s.label}, tapi ada ${trimmed} repo dengan nama mirip, diurutkan dari bintang terbanyak.`;
+}
+
+// Hasil sudah ditentukan server. LLM hanya merangkai kalimat pembuka; daftar repo (recommended_ids) tidak ikut dipilih LLM.
+async function answerVaultSearch(apiKey, s, userMessage) {
+  const ids = s.repos.map((r) => r.id);
+  const fallback = { reply: fallbackSearchReply(s), recommended_ids: ids };
+  if (s.notFound || s.repos.length === 0) return { ...fallback, recommended_ids: [] };
+
+  const ctx =
+    s.mode === "owner"
+      ? `Pencarian berdasarkan pembuat/owner "${s.label}": ${s.total} repo ditemukan di vault, ${s.repos.length} ditampilkan, urut bintang terbanyak.`
+      : s.mode === "stars"
+        ? `Repo dengan bintang terbanyak di vault: ${s.repos.length} teratas dari ${s.total} repo.`
+        : `Pencarian berdasarkan nama repo "${s.label}": ${s.total} repo ditemukan, ${s.repos.length} ditampilkan. ` +
+          (s.exactCount ? `${s.exactCount} repo namanya persis sama (ditaruh paling atas), sisanya nama mirip, urut bintang terbanyak.` : `Tidak ada yang persis sama, semuanya nama mirip, urut bintang terbanyak.`);
+
+  const systemPrompt = `
+Kamu adalah Trelons, AI Assistant resmi RepoVault. Gaya bicara: ramah, santai, ringkas, bahasa Indonesia.
+Pencarian SUDAH dilakukan oleh server dan hasilnya final. Daftar repo di bawah akan tampil sebagai kartu (nama, deskripsi, bintang, tombol Lihat Repo) tepat di bawah jawabanmu.
+Tugasmu hanya menulis kalimat pembuka singkat (maksimal 3 kalimat) yang menyampaikan hasil pencarian.
+ATURAN:
+- Jangan menambah, mengarang, atau menyebut repo yang tidak ada di daftar.
+- Jangan menulis ulang seluruh daftar; cukup sebut jumlahnya dan, bila perlu, 1-2 nama teratas.
+- Teks polos: tanpa tanda bintang, hashtag, atau markdown.
+- Balas JSON valid SAJA: {"reply":"..."}
+
+KONTEKS: ${ctx}
+HASIL (id|nama|owner|bintang|deskripsi):
+${s.repos.map((r) => [r.id, cell(r.name, 60), cell(r.owner, 40), cell(r.stars, 12), cell(r.description, 90)].join("|")).join("\n")}
+`;
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: `${String(userMessage).slice(0, 300)}\n\n(Balas hanya dengan JSON valid sesuai format di atas.)` }
+  ];
+
+  try {
+    for (const model of modelOrder().slice(0, 2)) {
+      const { response, data } = await requestModel(apiKey, model, messages);
+      if (!response.ok) {
+        const info = describeFailure(model, response, data);
+        if (info.type === "auth") break;
+        continue;
+      }
+      const raw = stripThink(data.choices?.[0]?.message?.content || "");
+      let reply = "";
+      try {
+        const m = raw.match(/\{[\s\S]*\}/);
+        reply = String(JSON.parse(m ? m[0] : raw).reply || "");
+      } catch {
+        reply = "";
+      }
+      reply = reply.replace(/[*#`]/g, "").trim();
+      if (reply) return { reply, recommended_ids: ids };
+    }
+  } catch {
+    console.error("[trelons] susun jawaban pencarian gagal");
+  }
+  return fallback; // LLM sibuk / limit: hasil pencarian tetap tampil
 }
 
 /* ================= KEAMANAN: ORIGIN & INTENT OWNER ================= */
@@ -588,7 +808,8 @@ export default async function handler(req, res) {
     category: cut(r?.category, 40),
     language: cut(r?.language, 40),
     description: cut(r?.description, 110),
-    notes: cut(r?.notes, 80)
+    notes: cut(r?.notes, 80),
+    stars: cut(r?.stars, 20)
   }));
   const validIds = new Set(catalog.map((r) => r.id));
   const existingKeys = new Set(catalog.map((r) => `${r.owner}/${r.name}`.toLowerCase()));
@@ -662,6 +883,17 @@ export default async function handler(req, res) {
 
   const ownerNotice = isOwner ? [ownerIssue, limiterNotice].filter(Boolean).join(" ") || null : null;
 
+  // Pencarian by owner / by nama repo / bintang terbanyak: disaring di server dulu, LLM hanya merangkai jawaban.
+  // Perintah tambah repo milik owner tidak dicegat (tetap lewat alur lama).
+  if (!(isOwner && hasOwnerAddIntent(trimmedMsg))) {
+    const found = detectVaultSearch(catalog, trimmedMsg);
+    if (found) {
+      const out = await answerVaultSearch(apiKey, found, trimmedMsg);
+      if (ownerNotice) out.owner_issue = ownerNotice;
+      return res.status(200).json(out);
+    }
+  }
+
   const ownerBlock = isOwner
     ? `
 5. MODE OWNER AKTIF: yang bicara adalah pemilik RepoVault. Selain dua mode di atas, kamu bisa MENAMBAHKAN repo baru dari GitHub ke vault.
@@ -691,9 +923,9 @@ ATURAN KETAT (DETEKSI NIAT USER):
 
 2. MODE PENCARI & KURATOR REPO:
    - Hanya jika user meminta dicarikan repository, butuh referensi project/tool tertentu, atau menekan tombol topik cepat:
-   - Kamu HANYA boleh merekomendasikan repository yang ada di daftar DATA_REPO_VAULT di bawah ini (maksimal 3 repo paling relevan). Jangan pernah mengarang repo di luar daftar.
+   - Kamu HANYA boleh merekomendasikan repository yang ada di daftar DATA_REPO_VAULT di bawah ini (pilih sebanyak yang memang relevan, maksimal 8 repo, urutkan dari yang paling pas). Jangan pernah mengarang repo di luar daftar.
    - Masukkan ID repo terpilih ke "recommended_ids".
-   - Di dalam "reply", jelaskan setiap repo yang dipilih mencakup: nama repo, alasan kenapa repo tersebut dipilih sesuai kebutuhan user, serta kegunaan utamanya.
+   - Repo terpilih otomatis tampil sebagai kartu (nama, deskripsi, bintang, tombol Lihat Repo) di bawah jawabanmu, jadi "reply" cukup 2-3 kalimat ringkas: sebut jumlah repo, alasan umum kenapa cocok dengan kebutuhan user, dan 1-2 nama teratas. Jangan menulis ulang seluruh daftar.
    - Jika tidak ada repo yang cocok sama sekali di brankas, isi "recommended_ids": [] dan jelaskan dengan sopan di "reply" bahwa koleksi tersebut belum tersedia di RepoVault.
 
 3. Jawab dengan format JSON valid SAJA (tanpa markdown \`\`\`json) dengan struktur:
