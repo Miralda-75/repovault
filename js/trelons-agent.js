@@ -265,8 +265,9 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
   const AVATAR = `<img class="tv-avatar" src="img/trelons-logo.png" alt="" width="36" height="36" decoding="async" />`;
 
   function scrollToEnd() {
+    // Hanya area chat yang scroll; navbar & kolom input tetap di tempatnya
     requestAnimationFrame(() => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+      chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: "smooth" });
     });
   }
 
