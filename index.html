@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/trelons.css" />
   <!-- Supabase JS SDK (pin versi persis di jsDelivr) -->
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
 </head>
@@ -178,40 +179,36 @@
     </div>
   </div>
 
-  <!-- TRELONS AI AGENT MODAL -->
-  <div id="trelonsModal" class="modal-backdrop hidden">
-    <div class="modal-card trelons-window">
-      <div class="modal-head">
-        <div style="display:flex; align-items:center; gap:0.65rem;">
-          <span class="trelons-avatar">T</span>
-          <div>
-            <h3 style="font-size:1rem;">Trelons AI Curator</h3>
-            <span style="font-size:0.74rem; color:var(--ink-3);">RepoVault Intelligent Search Agent</span>
-          </div>
-        </div>
-        <button id="closeTrelonsBtn" class="icon-btn" aria-label="Tutup">✕</button>
+  <!-- TRELONS AI (halaman penuh, dibuka dari menu samping) -->
+  <section id="trelonsView" class="container tv-view hidden" aria-label="Trelons AI">
+    <div class="tv-head">
+      <div class="tv-head-text">
+        <h2 class="tv-title"><img class="tv-title-logo" src="img/trelons-logo.png" alt="" width="48" height="48" decoding="async" />Trelons AI</h2>
+        <p class="tv-sub">Asisten pencari repo RepoVault</p>
       </div>
+      <button type="button" id="trelonsBackBtn" class="btn btn-ghost">← Kembali ke Brankas</button>
+    </div>
 
-      <div id="trelonsChatBox" class="trelons-chat-box">
-        <div class="trelons-msg agent">
-          <div class="trelons-bubble">
+    <div id="trelonsChatBox" class="tv-chat" role="log" aria-live="polite" aria-label="Percakapan dengan Trelons">
+      <div class="tv-msg agent">
+        <img class="tv-avatar" src="img/trelons-logo.png" alt="" width="36" height="36" decoding="async" />
+        <div class="tv-body">
+          <div class="tv-bubble">
             Halo! Saya <strong>Trelons</strong>, asisten resmi RepoVault. Ceritakan proyek atau fitur yang sedang kamu buat, nanti saya carikan repo paling pas dari brankas ini!
           </div>
         </div>
       </div>
+    </div>
 
-      <div class="trelons-chips">
-        <button type="button" class="trelons-chip" data-prompt="Carikan repo komponen UI modern buat web">Komponen UI</button>
-        <button type="button" class="trelons-chip" data-prompt="Butuh API gratis buat latihan proyek">API Gratis</button>
-        <button type="button" class="trelons-chip" data-prompt="Roadmap belajar web developer dari nol">Roadmap Belajar</button>
-      </div>
-
-      <form id="trelonsForm" class="input-with-btn" style="margin-top:0.75rem;">
-        <input type="text" id="trelonsInput" placeholder="Tanya Trelons... (misal: repo buat bikin UI dashboard)" required />
-        <button type="submit" class="btn btn-primary">Kirim</button>
+    <div class="tv-composer">
+      <div id="trelonsChips" class="tv-chips" aria-label="Template pertanyaan"></div>
+      <form id="trelonsForm" class="tv-form" autocomplete="off">
+        <svg class="tv-form-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5c.9 6.2 4.3 9.6 10.5 10.5-6.2.9-9.6 4.3-10.5 10.5-.9-6.2-4.3-9.6-10.5-10.5C7.7 11.1 11.1 7.7 12 1.5z"/></svg>
+        <input type="text" id="trelonsInput" class="tv-input" placeholder="Tulis pesanmu di sini..." maxlength="1000" enterkeyhint="send" aria-label="Pesan untuk Trelons" required />
+        <button type="submit" id="trelonsSendBtn" class="tv-send" aria-label="Kirim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10 14"/><path d="m21 3-7 18-4-7-7-4z"/></svg></button>
       </form>
     </div>
-  </div>
+  </section>
 
   <!-- MODAL BRANKAS PRIBADI -->
   <div id="vaultsModal" class="modal-backdrop vault-fullscreen hidden">
