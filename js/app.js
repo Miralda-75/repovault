@@ -5,6 +5,17 @@ import { initTrelonsAgent } from "./trelons-agent.js";
 import { initSideMenu } from "./side-menu.js";
 import { initVaults } from "./vault.js";
 import { escapeHtml, safeGithubUrl, buildGitCloneCmd } from "./security.js";
+import { detectVisitSource, cleanQuery, repoKeyFromUrl } from "./tracking.js";
+import {
+  normalizeStats,
+  renderKpis,
+  renderHealth,
+  renderTrend,
+  renderSources,
+  renderPopular,
+  renderNoResults,
+  renderActivity
+} from "./owner-console.js";
 
 // Jumlah repo yang ditampilkan sekali muncul (tombol "Lihat lebih" menambah sebanyak ini)
 const PAGE_SIZE = 50;
@@ -31,6 +42,10 @@ let sideMenu = null;
 let trelons = null;
 let vaults = null;
 let sharedModeActive = false;
+let ownerStatsCache = null; // { at, data } — dipakai Owner Console & chip owner Trelons
+const OWNER_STATS_TTL = 60 * 1000;
+let noResultTimer = null; // penunda pencatatan pencarian tanpa hasil
+const loggedNoResults = new Set(); // query yang sudah dicatat di sesi ini (tidak dicatat dua kali)
 let pickMode = null; // null, atau { vault, existing:Set, max, selected:Set, saving } saat memilih repo untuk brankas
 
 // Inisialisasi saat halaman dimuat
@@ -84,7 +99,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         return session?.access_token || null;
       },
       addRepo: (payload) => db.addRepo(payload),
-      refresh: () => loadRepositories()
+      refresh: () => loadRepositories(),
+      // Chip owner membaca statistik baru (sama dengan Owner Console)
+      getOwnerStats: () => loadOwnerStats(),
+      // Pencatatan penggunaan & pencarian tanpa hasil di Trelons
+      onChat: () => db.logEvent("trelons_chat", ""),
+      onNoResult: (query) => logNoResult(query)
     }
   );
 
@@ -100,6 +120,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (!sessionStorage.getItem("rv_session_logged")) {
     sessionStorage.setItem("rv_session_logged", "1");
     await db.logEvent("page_view", "Visited RepoVault");
+    await db.logEvent("visit_source", detectVisitSource());
   }
 });
 
@@ -138,6 +159,7 @@ function applySession(session) {
     }
   } else {
     state.role = "guest";
+    ownerStatsCache = null; // data statistik milik owner tidak boleh tersisa setelah logout
     state.userEmail = null;
     state.userName = null;
     state.userAvatar = null;
@@ -552,6 +574,20 @@ function setupEventListeners() {
     }
   });
 
+  // Catat klik ke GitHub dari MANA PUN di halaman (katalog, brankas pribadi, brankas bersama).
+  // auxclick = klik tengah (buka tab baru). Tidak memblokir navigasi.
+  const trackGithubClick = (e) => {
+    if (e.type === "auxclick" && e.button !== 1) return;
+    const a = e.target.closest?.('a[href^="https://github.com/"]');
+    if (!a) return;
+    const key = repoKeyFromUrl(a.href);
+    if (!key) return;
+    const found = state.repos.find((r) => repoKeyFromUrl(r.url)?.toLowerCase() === key.toLowerCase());
+    db.logEvent("click_github", `${found ? found.id : 0}|${key}`);
+  };
+  document.addEventListener("click", trackGithubClick);
+  document.addEventListener("auxclick", trackGithubClick);
+
   // Klik Logo Brankas Kiri Atas -> Masuk/Keluar Admin Panel (jika Owner), atau reload (jika Guest)
   document.getElementById("brandSecretTrigger").addEventListener("click", () => {
     if (state.role === "admin") {
@@ -582,6 +618,7 @@ function setupEventListeners() {
       state.searchQuery = value;
       state.visibleCount = PAGE_SIZE;
       renderRepositories();
+      scheduleNoResultLog();
     }, 200);
   });
 
@@ -666,6 +703,9 @@ function setupEventListeners() {
     state.isAdminView = false;
     toggleAdminDashboard(false);
   });
+
+  // Tombol Perbarui di Owner Console
+  document.getElementById("ocRefreshBtn")?.addEventListener("click", () => renderAdminStats({ force: true }));
 
   // Tombol Kembali di halaman Trelons AI
   document.getElementById("trelonsBackBtn")?.addEventListener("click", () => {
@@ -857,54 +897,127 @@ async function toggleAdminDashboard(show) {
   }
 }
 
-async function renderAdminStats() {
+/* ================= OWNER CONSOLE: PENCATATAN & DATA ================= */
+
+// Catat pencarian yang tidak menemukan repo (web atau Trelons). Tidak pernah melempar error.
+function logNoResult(query) {
+  const q = cleanQuery(query);
+  if (q.length < 3 || loggedNoResults.has(q) || loggedNoResults.size >= 30) return;
+  loggedNoResults.add(q);
+  db.logEvent("search_no_result", q);
+}
+
+// Pencarian di web: dicatat setelah pengguna berhenti mengetik, hanya bila memang tidak ada hasil
+// (dan filter kategori tidak membatasi, supaya bukan "kosong karena kategori").
+function scheduleNoResultLog() {
+  clearTimeout(noResultTimer);
+  const q = state.searchQuery;
+  if (q.length < 3 || currentFiltered.length > 0) return;
+  if (state.activeCategory !== "All" && state.activeCategory !== "Top") return;
+  noResultTimer = setTimeout(() => {
+    if (state.searchQuery === q && currentFiltered.length === 0) logNoResult(q);
+  }, 1500);
+}
+
+// Statistik Owner Console. Utama: fungsi SQL (semua event). Cadangan: 500 event terakhir bila SQL belum dipasang.
+async function loadOwnerStats({ force = false } = {}) {
+  if (!force && ownerStatsCache && Date.now() - ownerStatsCache.at < OWNER_STATS_TTL) {
+    return ownerStatsCache.data;
+  }
+  let data;
   try {
-    const stats = await db.getAnalyticsSummary();
-    document.getElementById("statUniqueVisitors").textContent = stats.uniqueVisitors;
-    document.getElementById("statPageViews").textContent = stats.totalPageViews;
-    document.getElementById("statTotalClones").textContent = stats.totalClones;
-    document.getElementById("statTotalRepos").textContent = state.repos.length;
-
-    const chartBox = document.getElementById("trafficChart");
-    const maxVal = Math.max(...stats.last7Days.map((d) => d.visitors), 5);
-    chartBox.innerHTML = stats.last7Days
-      .map((day) => {
-        const heightPct = Math.max(12, Math.round((day.visitors / maxVal) * 100));
-        return `
-        <div class="bar-col">
-          <span class="bar-val">${day.visitors}</span>
-          <div class="bar-fill" style="height: ${heightPct}%" title="${escapeHtml(day.date)}: ${day.visitors} visitors, ${day.clones} clones"></div>
-          <span class="bar-label">${escapeHtml(day.label)}</span>
-        </div>
-      `;
-      })
-      .join("");
-
-    const topRepos = [...state.repos].sort((a, b) => (b.clone_count || 0) - (a.clone_count || 0)).slice(0, 5);
-    document.getElementById("topReposList").innerHTML = topRepos
-      .map(
-        (r, idx) => `
-      <div class="stat-row">
-        <span><strong>#${idx + 1}</strong> ${escapeHtml(r.owner)}/${escapeHtml(r.name)}</span>
-        <span class="stat-pill">${r.clone_count || 0} clones</span>
-      </div>
-    `
-      )
-      .join("");
-
-    document.getElementById("activityLogList").innerHTML = stats.recentLogs
-      .map(
-        (log) => `
-      <div class="log-item">
-        <span class="log-badge ${String(log.event_type).replace(/[^\w-]/g, "")}">${escapeHtml(log.event_type)}</span>
-        <span class="log-detail">${escapeHtml(log.detail || "-")}</span>
-        <span class="log-time">${new Date(log.created_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</span>
-      </div>
-    `
-      )
-      .join("");
+    data = normalizeStats(await db.getOwnerStats(), { ready: true });
   } catch (err) {
-    showToast("Gagal memuat statistik admin: " + err.message, true);
+    console.warn("rv_owner_stats belum bisa dipakai, memakai cadangan:", err?.message || err);
+    try {
+      const legacy = await db.getAnalyticsSummary();
+      data = normalizeStats(
+        {
+          series: legacy.last7Days.map((d) => ({ day: d.date, visitors: d.visitors, clones: d.clones })),
+          recent: legacy.recentLogs,
+          totals: { visitors: legacy.uniqueVisitors, page_views: legacy.totalPageViews, clones: legacy.totalClones }
+        },
+        { ready: false, legacy: true }
+      );
+    } catch {
+      data = normalizeStats({}, { ready: false });
+    }
+  }
+  ownerStatsCache = { at: Date.now(), data };
+  return data;
+}
+
+// Kesehatan sistem lewat /api/health (hanya owner; token sesi dikirim di header)
+async function loadHealth() {
+  try {
+    const session = await db.getCurrentSession();
+    if (!session?.access_token) return { error: "Sesi owner tidak terbaca. Coba Sign In ulang." };
+    const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Jakarta");
+    const res = await fetch(`/api/health?tz=${tz}`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      return { error: res.status === 404 ? "Endpoint /api/health belum ter-deploy." : "Kesehatan sistem tidak bisa dibaca." };
+    }
+    return await res.json();
+  } catch {
+    return { error: "Kesehatan sistem tidak bisa dibaca (offline / belum deploy)." };
+  }
+}
+
+// Ringkasan repo dari katalog di browser: total, penambahan hari ini (created_at), deret 7 hari untuk sparkline
+function repoSummary() {
+  const repos = state.repos;
+  const startToday = new Date();
+  startToday.setHours(0, 0, 0, 0);
+  const times = repos.map((r) => (r.created_at ? new Date(r.created_at).getTime() : NaN));
+  const newToday = times.filter((t) => Number.isFinite(t) && t >= startToday.getTime()).length;
+
+  const series = [];
+  for (let i = 6; i >= 0; i--) {
+    const end = new Date(startToday);
+    end.setDate(end.getDate() - i + 1); // akhir hari ke-(i hari lalu)
+    series.push(times.filter((t) => !Number.isFinite(t) || t < end.getTime()).length);
+  }
+  return { total: repos.length, newToday, series };
+}
+
+async function renderAdminStats({ force = false } = {}) {
+  const $ = (id) => document.getElementById(id);
+  const refreshBtn = $("ocRefreshBtn");
+  if (refreshBtn) refreshBtn.disabled = true;
+  renderHealth($("ocHealth"), $("ocHealthBadge"), null);
+
+  try {
+    // Katalog dimuat dulu bila belum ada (mis. Owner Console dibuka dari tampilan lain)
+    if (!state.repos.length) await loadRepositories();
+
+    // Statistik & kesehatan diambil bersamaan
+    const healthPromise = loadHealth();
+    const stats = await loadOwnerStats({ force });
+
+    renderKpis($("ocKpis"), stats, repoSummary());
+    renderTrend($("ocTrend"), stats);
+    renderSources($("ocSources"), stats);
+    renderPopular($("ocPopular"), $("ocPopularCap"), stats, state.repos);
+    renderNoResults($("ocNoResults"), stats);
+    renderActivity($("ocActivity"), $("ocActivitySum"), stats);
+
+    const notice = $("ocNotice");
+    notice.classList.toggle("hidden", stats.ready);
+    if (!stats.ready) {
+      notice.textContent =
+        "Fungsi SQL statistik belum terpasang, jadi angka sementara hanya dari 500 event terakhir. " +
+        "Jalankan supabase-owner-stats.sql di Supabase SQL Editor.";
+    }
+    $("ocUpdated").textContent = `Diperbarui ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`;
+
+    renderHealth($("ocHealth"), $("ocHealthBadge"), await healthPromise);
+  } catch (err) {
+    showToast("Gagal memuat statistik admin: " + (err?.message || err), true);
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
   }
 }
 

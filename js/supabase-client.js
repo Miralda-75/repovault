@@ -170,6 +170,16 @@ export const db = {
     }
   },
 
+  // Statistik Owner Console: dihitung di database oleh fungsi SQL rv_owner_stats (semua event, bukan 500 terakhir).
+  // Hanya owner yang bisa memanggilnya; user lain mendapat error "forbidden". SQL: supabase-owner-stats.sql
+  async getOwnerStats() {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Jakarta";
+    const { data, error } = await supabase.rpc("rv_owner_stats", { p_tz: tz });
+    if (error) throw error;
+    return data;
+  },
+
+  // Cadangan lama (hanya 500 event terakhir). Dipakai HANYA bila fungsi SQL belum dipasang.
   async getAnalyticsSummary() {
     const { data, error } = await supabase
       .from("analytics_events")

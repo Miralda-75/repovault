@@ -4,6 +4,9 @@
 //   getAccessToken()  -> token sesi Supabase user yang login (diverifikasi di server)
 //   addRepo(payload)  -> simpan 1 repo ke Supabase (db.addRepo)
 //   refresh()         -> muat ulang daftar repo setelah selesai menambah
+//   getOwnerStats()   -> (Tahap 2) statistik Owner Console; dipakai chip owner untuk menjawab langsung dari data
+//   onChat()          -> (Tahap 2) dipanggil tiap chat ke server berhasil (penghitung pemakaian harian)
+//   onNoResult(text)  -> (Tahap 2) dipanggil bila pesan bernada "cari" tidak menemukan repo
 // Mengembalikan { refreshChips(), focusInput() } untuk dipanggil app.js.
 
 const ICONS = {
@@ -19,10 +22,10 @@ const ICONS = {
 
 // Chip template untuk OWNER (simulasi pertanyaan owner)
 const OWNER_CHIPS = [
-  { label: "Performa website", prompt: "Bagaimana performa website hari ini?", icon: "chart" },
-  { label: "Apa yang paling dicari", prompt: "Apa yang paling dicari pengguna?", icon: "bulb" },
-  { label: "Repo paling populer", prompt: "Repo apa yang paling populer?", icon: "star" },
-  { label: "Statistik pengunjung", prompt: "Tampilkan statistik pengunjung website", icon: "users" }
+  { label: "Performa website", prompt: "Bagaimana performa website hari ini?", icon: "chart", stat: "performance" },
+  { label: "Apa yang paling dicari", prompt: "Apa yang paling dicari pengguna?", icon: "bulb", stat: "searched" },
+  { label: "Repo paling populer", prompt: "Repo apa yang paling populer?", icon: "star", stat: "popular" },
+  { label: "Statistik pengunjung", prompt: "Tampilkan statistik pengunjung website", icon: "users", stat: "visitors" }
 ];
 
 // Chip template untuk USER BIASA / TAMU (pencarian repo)
@@ -32,6 +35,98 @@ const GUEST_CHIPS = [
   { label: "Repo buat pemula", prompt: "Repo buat pemula", icon: "book" },
   { label: "Cariin repo OpenClaw", prompt: "Cariin repo OpenClaw", icon: "search" }
 ];
+
+/* ---------- Jawaban chip owner (dari statistik, tanpa memanggil AI) ---------- */
+
+const SEARCH_INTENT = /\b(?:cari(?:in|kan|kn)?|search|find|temukan|temuin)\b/i;
+const SEARCH_STRIP = /\b(?:cari(?:in|kan|kn)?|search|find|temukan|temuin|repo(?:s|sitory|sitori)?|tolong|dong|donk|deh|nih|yang|untuk|buat)\b/gi;
+
+const idNum = (v) => new Intl.NumberFormat("id-ID").format(Number(v) || 0);
+
+function vsYesterday(today, yesterday) {
+  if (!today && !yesterday) return "";
+  if (!yesterday) return ", naik dari 0 kemarin";
+  const pct = Math.round(((today - yesterday) / yesterday) * 100);
+  if (pct === 0) return ", sama seperti kemarin";
+  return `, ${pct > 0 ? "naik" : "turun"} ${Math.abs(pct)}% dari kemarin (${idNum(yesterday)})`;
+}
+
+function buildOwnerAnswer(kind, s, repos) {
+  const NO_SQL =
+    "Belum ada data: fungsi SQL statistik belum terpasang. Jalankan file supabase-owner-stats.sql di Supabase SQL Editor, lalu tanya lagi.";
+  if (!s) return "Belum ada data statistik yang bisa dibaca saat ini.";
+
+  if (kind === "performance") {
+    if (!s.ready) return NO_SQL;
+    const t = s.today;
+    const y = s.yesterday;
+    const lines = [
+      "Performa website hari ini:",
+      "",
+      `1. Pengunjung unik: ${idNum(t.visitors)}${vsYesterday(t.visitors, y.visitors)}`,
+      `2. Page view: ${idNum(t.page_views)}`,
+      `3. Klik ke GitHub: ${idNum(t.github_clicks)}${vsYesterday(t.github_clicks, y.github_clicks)}`,
+      `4. git clone disalin: ${idNum(t.clones)}`,
+      `5. Brankas dibuat: ${s.vaults.available ? idNum(t.vaults) : "belum terbaca"}`,
+      "",
+      `Total repo di vault: ${idNum(repos.length)}.`
+    ];
+    if (!t.visitors && !t.page_views && !t.github_clicks) lines.push("Belum ada aktivitas tercatat hari ini.");
+    return lines.join("\n");
+  }
+
+  if (kind === "searched") {
+    if (!s.ready) return NO_SQL;
+    if (!s.noResults.length) {
+      return "Belum ada data pencarian tanpa hasil. Pencatatan baru dimulai, jadi daftarnya muncul setelah ada pengunjung yang mencari sesuatu yang belum ada di vault.";
+    }
+    const lines = ["Pencarian yang belum ada hasilnya di vault (30 hari terakhir):", ""];
+    s.noResults.slice(0, 5).forEach((q, i) => lines.push(`${i + 1}. ${q.query} (${idNum(q.count)}x)`));
+    lines.push("", "Ini bisa jadi bahan untuk repo yang perlu ditambahkan.");
+    return lines.join("\n");
+  }
+
+  if (kind === "popular") {
+    if (s.popular.length) {
+      const lines = ["Repo paling sering diklik ke GitHub (7 hari terakhir):", ""];
+      s.popular.slice(0, 5).forEach((p, i) => lines.push(`${i + 1}. ${p.name} (${idNum(p.clicks)} klik)`));
+      return lines.join("\n");
+    }
+    const byClone = [...repos]
+      .filter((r) => Number(r.clone_count) > 0)
+      .sort((a, b) => Number(b.clone_count) - Number(a.clone_count))
+      .slice(0, 5);
+    if (!byClone.length) return "Belum ada data klik atau clone. Pencatatan klik ke GitHub baru dimulai.";
+    const lines = ["Belum ada data klik 7 hari terakhir. Berdasarkan total clone sejauh ini:", ""];
+    byClone.forEach((r, i) => lines.push(`${i + 1}. ${r.owner}/${r.name} (${idNum(r.clone_count)} clone)`));
+    return lines.join("\n");
+  }
+
+  if (kind === "visitors") {
+    if (!s.ready) return NO_SQL;
+    const week = s.series.reduce((n, d) => n + d.visitors, 0);
+    const lines = [
+      "Statistik pengunjung:",
+      "",
+      `1. Hari ini: ${idNum(s.today.visitors)} pengunjung unik${vsYesterday(s.today.visitors, s.yesterday.visitors)}`,
+      `2. 7 hari terakhir: ${idNum(week)} kunjungan harian`,
+      `3. Total semua waktu: ${idNum(s.totals.visitors)} pengunjung unik`
+    ];
+    if (s.sources.length) {
+      const total = s.sources.reduce((n, x) => n + x.count, 0);
+      const top = s.sources
+        .slice(0, 3)
+        .map((x) => `${x.source} ${Math.round((x.count / total) * 100)}%`)
+        .join(", ");
+      lines.push("", `Sumber terbanyak (7 hari): ${top}.`);
+    } else {
+      lines.push("", "Data sumber pengunjung belum ada, pencatatan baru dimulai.");
+    }
+    return lines.join("\n");
+  }
+
+  return "Belum ada data.";
+}
 
 export function initTrelonsAgent(getReposCallback, locateRepoCallback, options = {}) {
   const view = document.getElementById("trelonsView");
@@ -82,6 +177,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       btn.type = "button";
       btn.className = "tv-chip";
       btn.dataset.prompt = c.prompt;
+      if (c.stat) btn.dataset.stat = c.stat;
       btn.innerHTML =
         `<span class="tv-chip-ico">${ICONS[c.icon]}</span>` +
         `<span class="tv-chip-text">${escapeHtml(c.label)}</span>` +
@@ -93,13 +189,48 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
   // Klik chip = langsung kirim pertanyaannya ke Trelons
   chipsEl.addEventListener("click", (e) => {
     const chip = e.target.closest(".tv-chip");
-    if (chip && !busy) send(chip.dataset.prompt);
+    if (!chip || busy) return;
+    // Chip owner: jawab langsung dari statistik (tanpa memakai jatah AI)
+    if (chip.dataset.stat && options.getOwnerStats && options.isOwner?.()) {
+      sendOwnerStat(chip.dataset.prompt, chip.dataset.stat);
+      return;
+    }
+    send(chip.dataset.prompt);
   });
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     send(input.value);
   });
+
+  async function sendOwnerStat(prompt, kind) {
+    busy = true;
+    input.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    chipsEl.classList.add("is-busy");
+    if (!started) {
+      started = true;
+      chipsEl.classList.add("is-compact");
+    }
+
+    appendMessage("user", prompt);
+    const loadingId = appendLoading("Trelons membaca statistik...");
+    let reply;
+    try {
+      reply = buildOwnerAnswer(kind, await options.getOwnerStats(), getReposCallback());
+    } catch {
+      reply = "Belum ada data statistik yang bisa dibaca saat ini.";
+    }
+    removeLoading(loadingId);
+    chatHistory.push({ role: "user", content: prompt });
+    chatHistory.push({ role: "assistant", content: reply });
+    appendMessage("agent", reply);
+
+    busy = false;
+    input.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
+    chipsEl.classList.remove("is-busy");
+  }
 
   async function send(rawText) {
     const text = String(rawText || "").trim();
@@ -152,6 +283,8 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
         return;
       }
 
+      options.onChat?.(); // chat berhasil: dihitung untuk pemakaian harian di Owner Console
+
       if (data.owner_issue && owner) {
         appendMessage("agent", `⚠️ ${data.owner_issue}`);
       }
@@ -171,6 +304,12 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       const byId = new Map(allRepos.map((r) => [Number(r.id), r]));
       const matchedRepos = (data.recommended_ids || []).map((id) => byId.get(Number(id))).filter(Boolean);
       appendMessage("agent", data.reply, matchedRepos);
+
+      // Pesan bernada "cari" tapi tidak ada repo yang cocok -> catat sebagai pencarian tanpa hasil
+      if (matchedRepos.length === 0 && SEARCH_INTENT.test(text) && options.onNoResult) {
+        const q = text.replace(SEARCH_STRIP, " ").replace(/\s+/g, " ").trim();
+        if (q) options.onNoResult(q);
+      }
     } catch (err) {
       removeLoading(loadingId);
       appendMessage("agent", "⚠️ Koneksi ke Trelons terputus. Pastikan sudah deploy di Vercel.");
