@@ -6,7 +6,7 @@ export const CONFIG = {
   
   SOCIAL_LINKS: {
     whatsapp: "https://whatsapp.com/channel/0029VbETHSlFi8xjMHDlNP3A",
-    tiktok: "tiktok.com/@dytepijurang",
+    tiktok: "https://www.tiktok.com/@dytepijurang",
     facebook: "https://www.facebook.com/shennn77"
   },
 
