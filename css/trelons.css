@@ -7,59 +7,67 @@ body.in-trelons .floating-dock {
   display: none;
 }
 
+/* ===== LAYOUT APP-SHELL =====
+   Selama di halaman Trelons: halaman TIDAK scroll. Navbar atas + kolom input tetap diam,
+   hanya area chat (#trelonsChatBox) yang scroll. */
+html:has(body.in-trelons) { overflow: hidden; }
+body.in-trelons {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body.in-trelons .navbar { flex-shrink: 0; }
+
+/* Navbar: logo + tulisan RepoVault diganti judul "Trelons AI" di tengah; tombol akun tetap di kanan */
+.nav-trelons-title { display: none; }
+body.in-trelons .brand-group { display: none; }
+body.in-trelons .navbar > .account-btn { margin-left: auto; }
+body.in-trelons .nav-trelons-title {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .tv-view {
   display: flex;
   flex-direction: column;
-  /* tinggi layar dikurangi navbar: supaya input chat selalu menempel di bawah walau chat masih sedikit */
-  min-height: calc(100vh - 72px);
-  min-height: calc(100dvh - 72px);
-  padding-bottom: 0;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
 }
 
-/* --- Header: "Trelons AI" besar, gaya sama dengan Owner Console --- */
-.tv-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 1rem;
-  padding-bottom: 1.1rem;
-  border-bottom: 1px solid var(--ink);
-  margin-bottom: 1.25rem;
-}
-.tv-title {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  font-family: var(--font-display);
-  font-size: clamp(2rem, 8vw, 3.1rem);
-  line-height: 1.05;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.tv-title-logo {
-  width: 1.15em;
-  height: 1.15em;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.tv-sub {
-  margin-top: 0.35rem;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-/* --- Area chat (ikut scroll halaman, seperti chat pada umumnya) --- */
+/* --- Area chat: satu-satunya bagian yang bisa di-scroll --- */
 .tv-chat {
   flex: 1;
+  min-height: 0;
   width: 100%;
-  max-width: 52rem;
-  margin: 0 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 1.1rem;
-  padding-bottom: 1.25rem;
-  min-width: 0;
+  padding: 1.25rem 5% 1.25rem;
+}
+.tv-chat > * {
+  width: 100%;
+  max-width: 52rem;
+  align-self: center;
 }
 .tv-msg {
   display: flex;
@@ -177,17 +185,18 @@ body.in-trelons .floating-dock {
 .tv-rec-star { color: var(--accent); font-weight: 600; }
 .tv-rec-btn { flex-shrink: 0; width: auto; min-width: unset; }
 
-/* --- Composer: chip template + input, menempel di bawah layar --- */
+/* --- Composer: chip template + input, selalu menempel di bawah layar (tidak ikut scroll) --- */
 .tv-composer {
-  position: sticky;
-  bottom: 0;
-  z-index: 20;
+  flex-shrink: 0;
   width: 100%;
-  max-width: 52rem;
-  margin: 0 auto;
-  padding: 0.75rem 0 calc(env(safe-area-inset-bottom) + 0.85rem);
+  padding: 0.75rem 5% calc(env(safe-area-inset-bottom) + 0.85rem);
   background: var(--paper);
   border-top: 1px solid var(--line);
+}
+.tv-composer > * {
+  max-width: 52rem;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 /* Chip awal: daftar vertikal dengan ikon + panah (sesuai desain). Setelah chat dimulai jadi satu baris geser. */
@@ -204,21 +213,15 @@ body.in-trelons .floating-dock {
   gap: 0.65rem;
   max-width: 100%;
   padding: 0.55rem 0.95rem 0.55rem 0.8rem;
-  border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--paper-2);
-  color: var(--ink);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   cursor: pointer;
   text-align: left;
-  transition: border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
 }
-.tv-chip:hover { border-color: var(--ink); background: var(--paper-3); }
-.tv-chip-ico, .tv-chip-arrow { display: inline-flex; flex-shrink: 0; }
-.tv-chip-ico { color: var(--accent); }
+.tv-chip-ico, .tv-chip-arrow { display: inline-flex; flex-shrink: 0; color: inherit; }
 .tv-chip-ico svg, .tv-chip-arrow svg { width: 18px; height: 18px; }
-.tv-chip-arrow { margin-left: 0.25rem; color: var(--ink-3); }
+.tv-chip-arrow { margin-left: 0.25rem; }
 .tv-chip-text { min-width: 0; overflow-wrap: anywhere; }
 
 .tv-chips.is-compact {
@@ -241,6 +244,45 @@ body.in-trelons .floating-dock {
 .tv-chips.is-compact .tv-chip-ico svg { width: 15px; height: 15px; }
 .tv-chips.is-compact .tv-chip-arrow { display: none; }
 .tv-chips.is-busy .tv-chip { opacity: 0.55; pointer-events: none; }
+
+/* ===== TOMBOL "GLASS" =====
+   Sebelum ditekan: hanya tulisan + garis oranye (transparan seperti kaca).
+   Saat ditekan: isi penuh oranye, lalu memudar pelan supaya terasa "clicky". */
+.tv-chip,
+.tv-rec .tv-rec-btn,
+.tv-send {
+  background: transparent;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  transition:
+    background 0.3s var(--ease-out),
+    color 0.3s var(--ease-out),
+    transform 0.3s var(--ease-out);
+}
+@media (hover: hover) {
+  .tv-chip:hover,
+  .tv-rec .tv-rec-btn:hover,
+  .tv-send:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+}
+.tv-chip:active,
+.tv-rec .tv-rec-btn:active,
+.tv-send:active:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  transform: scale(0.96);
+  transition-duration: 0.05s;
+}
 
 /* Input chat */
 .tv-form {
@@ -281,15 +323,10 @@ body.in-trelons .floating-dock {
   width: 2.5rem;
   height: 2.5rem;
   flex-shrink: 0;
-  border: 0;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
   cursor: pointer;
-  transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
 }
 .tv-send svg { width: 20px; height: 20px; }
-.tv-send:hover { background: var(--ink); color: var(--paper); }
 .tv-send:disabled { opacity: 0.5; cursor: not-allowed; }
 
 @media (max-width: 480px) {
