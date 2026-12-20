@@ -72,6 +72,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     openAuth: () => signInWithGoogle(),
     showToast,
     escapeHtml,
+    onClone: (cmd) => db.logEvent("git_clone", cmd),
     onExitShared: () => {
       sharedModeActive = false;
       loadRepositories();
@@ -971,30 +972,33 @@ async function loadOwnerStats({ force = false } = {}) {
   return data;
 }
 
-// Kesehatan sistem lewat /api/health (hanya owner; token sesi dikirim di header)
+// Kesehatan sistem dicek langsung dari browser owner (tanpa /api/health & tanpa env var Vercel):
+// ping Supabase, sisa limit GitHub API (per IP), dan perkiraan pemakaian Trelons hari ini.
+const TRELONS_DAILY_BUDGET = 4000;
+
+async function checkGithubLimit() {
+  try {
+    // Endpoint /rate_limit tidak mengurangi jatah limit
+    const res = await fetch("https://api.github.com/rate_limit", { headers: { Accept: "application/vnd.github+json" } });
+    if (!res.ok) return { ok: false };
+    const core = (await res.json())?.resources?.core || {};
+    return { ok: true, remaining: Number(core.remaining) || 0, limit: Number(core.limit) || 0 };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function loadHealth() {
   try {
-    const session = await db.getCurrentSession();
-    if (!session?.access_token) return { error: "Sesi owner tidak terbaca. Coba Sign In ulang." };
-    const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Jakarta");
-    const res = await fetch(`/api/health?tz=${tz}`, {
-      headers: { Authorization: `Bearer ${session.access_token}` },
-      cache: "no-store"
-    });
-    if (!res.ok) {
-      let serverMsg = "";
-      try {
-        serverMsg = (await res.json())?.error || "";
-      } catch {
-        // respons bukan JSON
-      }
-      console.warn("/api/health gagal:", res.status, serverMsg);
-      if (res.status === 404) return { error: "Endpoint /api/health belum ter-deploy." };
-      return { error: `Kesehatan sistem gagal dibaca (${res.status}${serverMsg ? ": " + serverMsg : ""}).` };
-    }
-    return await res.json();
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Jakarta";
+    const [supabase, github, used] = await Promise.all([db.ping(), checkGithubLimit(), db.getTrelonsUsageToday(tz)]);
+    const trelons =
+      used == null
+        ? { ok: false }
+        : { ok: true, left_percent: Math.max(0, Math.min(100, Math.round(100 - (used / TRELONS_DAILY_BUDGET) * 100))) };
+    return { supabase, github, trelons };
   } catch {
-    return { error: "Kesehatan sistem tidak bisa dibaca (offline / belum deploy)." };
+    return { error: "Kesehatan sistem tidak bisa dibaca." };
   }
 }
 

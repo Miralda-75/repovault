@@ -100,6 +100,7 @@ const ICON = {
   spark: svg('<path d="M12 2.5c.8 5.5 3.9 8.7 9.5 9.5-5.6.8-8.7 4-9.5 9.5-.8-5.5-3.9-8.7-9.5-9.5 5.6-.8 8.7-4 9.5-9.5z"/>'),
   github: svg('<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>'),
   db: svg('<ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>'),
+  terminal: svg('<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 10 3 2.5-3 2.5M13 15h4"/>'),
   chart: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
   pie: svg('<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>'),
   trophy: svg('<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5v1.5A3.5 3.5 0 0 0 8 11M16 6h3.5v1.5A3.5 3.5 0 0 1 16 11M12 13v4M8 20h8M10 17h4"/>'),
@@ -158,12 +159,12 @@ export function renderKpis(el, stats, repoInfo) {
       series: stats.series.map((d) => d.visitors)
     }),
     kpiCard({
-      label: "Klik ke GitHub",
-      icon: ICON.click,
-      value: fmtNum(t.github_clicks),
-      delta: deltaInfo(t.github_clicks, y.github_clicks),
-      sub: `vs kemarin: ${fmtNum(y.github_clicks)}`,
-      series: stats.series.map((d) => d.github_clicks)
+      label: "Git Clone",
+      icon: ICON.terminal,
+      value: fmtNum(t.clones),
+      delta: deltaInfo(t.clones, y.clones),
+      sub: `vs kemarin: ${fmtNum(y.clones)} · total ${fmtNum(stats.totals.clones)}`,
+      series: stats.series.map((d) => d.clones)
     }),
     kpiCard({
       label: "Total Repo",

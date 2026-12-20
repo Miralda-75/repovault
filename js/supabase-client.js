@@ -172,6 +172,28 @@ export const db = {
     }
   },
 
+  // Cek kesehatan dari browser: waktu respons database
+  async ping() {
+    const t0 = performance.now();
+    try {
+      const { error } = await supabase.from("repos").select("id").limit(1);
+      return { ok: !error, ms: Math.round(performance.now() - t0) };
+    } catch {
+      return { ok: false, ms: null };
+    }
+  },
+
+  // Perkiraan pemakaian Trelons hari ini (fungsi SQL rv_trelons_usage_today); null kalau belum dipasang
+  async getTrelonsUsageToday(tz) {
+    try {
+      const { data, error } = await supabase.rpc("rv_trelons_usage_today", { p_tz: tz });
+      if (error) return null;
+      return Number(data) || 0;
+    } catch {
+      return null;
+    }
+  },
+
   // Statistik Owner Console: dihitung di database oleh fungsi SQL rv_owner_stats (semua event, bukan 500 terakhir).
   // Hanya owner yang bisa memanggilnya; user lain mendapat error "forbidden". SQL: supabase-owner-stats.sql
   async getOwnerStats() {

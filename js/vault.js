@@ -44,6 +44,7 @@ export function initVaults({
   showToast = () => {},
   escapeHtml = (s) => String(s ?? ""),
   onExitShared = () => {},
+  onClone = () => {},
   onStartPick = () => {}
 } = {}) {
   const modal = document.getElementById("vaultsModal");
@@ -393,9 +394,13 @@ export function initVaults({
         onExitShared();
       } else if (act === "copy-one") {
         const cmd = buildGitCloneCmd(btn.getAttribute("data-url") || "");
-        if (cmd) await copyText(cmd, showToast);
+        if (cmd) {
+          await copyText(cmd, showToast);
+          onClone(cmd);
+        }
       } else if (act === "copy-all-clone") {
         await copyText(allClones.join("\n"), showToast);
+        onClone(`shared-all|${allClones.length} repo`);
       } else if (act === "copy-all-links") {
         await copyText(allUrls.join("\n"), showToast);
       }
