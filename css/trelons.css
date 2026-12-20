@@ -7,9 +7,9 @@ body.in-trelons .floating-dock {
   display: none;
 }
 
-/* Logo RepoVault (gambar) di navbar */
-.brand-logo-box { background: none; overflow: hidden; }
-.brand-logo-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Logo RepoVault (PNG transparan) di navbar: tanpa kotak latar, mengikuti warna background */
+.brand-logo-box { background: none; }
+.brand-logo-img { display: block; width: 100%; height: 100%; object-fit: contain; }
 
 /* ===== LAYOUT APP-SHELL =====
    Selama di halaman Trelons: halaman TIDAK scroll. Navbar atas + kolom input tetap diam,
