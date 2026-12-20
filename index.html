@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png" />
   <link rel="stylesheet" href="css/style.css" />
   <link rel="stylesheet" href="css/trelons.css" />
+  <link rel="stylesheet" href="css/owner-console.css" />
   <!-- Supabase JS SDK (pin versi persis di jsDelivr) -->
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
 </head>
@@ -74,51 +75,58 @@
     <section id="repoGrid" class="repo-grid"></section>
   </main>
 
-  <!-- ADMIN OWNER CONSOLE VIEW -->
-  <section id="adminDashboardView" class="container hidden">
-    <div class="admin-header">
+  <!-- ADMIN OWNER CONSOLE VIEW (padat, tanpa maskot; diisi oleh js/owner-console.js) -->
+  <section id="adminDashboardView" class="container hidden" aria-label="Owner Console">
+    <div class="oc-head">
       <div>
-        <h2>RepoVault Owner Console</h2>
-        <p style="color: var(--ink-3); font-size: 0.9rem;">Statistik real-time pengunjung &amp; aktivitas brankas dari Supabase</p>
+        <h2>Owner Console</h2>
+        <p id="ocUpdated">Memuat statistik...</p>
       </div>
-      <button id="backToVaultBtn" class="btn btn-ghost">← Kembali ke Brankas</button>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Unique Visitors</div>
-        <div id="statUniqueVisitors" class="kpi-value">0</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Page Views</div>
-        <div id="statPageViews" class="kpi-value">0</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total git clone Copied</div>
-        <div id="statTotalClones" class="kpi-value">0</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Repositories</div>
-        <div id="statTotalRepos" class="kpi-value">0</div>
+      <div class="oc-head-actions">
+        <button type="button" id="ocRefreshBtn" class="btn btn-ghost btn-sm">Perbarui</button>
+        <button type="button" id="backToVaultBtn" class="btn btn-ghost btn-sm">← Brankas</button>
       </div>
     </div>
 
-    <div class="admin-panels-grid">
-      <div class="panel-box">
-        <h3>Trafik Pengunjung (7 Hari Terakhir)</h3>
-        <div id="trafficChart" class="traffic-chart"></div>
-      </div>
+    <div id="ocNotice" class="oc-notice hidden" role="status"></div>
 
-      <div class="panel-box">
-        <h3>Top Cloned Repositories</h3>
-        <div id="topReposList"></div>
-      </div>
+    <div id="ocKpis" class="oc-kpis"></div>
 
-      <div class="panel-box" style="grid-column: 1 / -1;">
-        <h3>Live Activity &amp; Auth Audit Log</h3>
-        <div id="activityLogList"></div>
+    <section class="oc-card oc-card-wide" aria-label="Kesehatan Sistem">
+      <div class="oc-title">
+        <h3>Kesehatan Sistem</h3>
+        <span id="ocHealthBadge" class="oc-badge">Memeriksa</span>
       </div>
+      <div id="ocHealth" class="oc-health"></div>
+    </section>
+
+    <div class="oc-two">
+      <section class="oc-card" aria-label="Tren Pengunjung">
+        <div class="oc-title"><h3>Tren Pengunjung <small>(7 Hari)</small></h3></div>
+        <div id="ocTrend" class="oc-bars"></div>
+      </section>
+      <section class="oc-card" aria-label="Sumber Pengunjung">
+        <div class="oc-title"><h3>Sumber Pengunjung <small>(7 Hari)</small></h3></div>
+        <div id="ocSources" class="oc-sources"></div>
+      </section>
     </div>
+
+    <div class="oc-two">
+      <section class="oc-card" aria-label="Repo Populer">
+        <div class="oc-title"><h3>Repo Populer <small id="ocPopularCap">(7 Hari)</small></h3></div>
+        <ol id="ocPopular" class="oc-list"></ol>
+      </section>
+      <section class="oc-card" aria-label="Pencarian Tanpa Hasil">
+        <div class="oc-title"><h3>Pencarian Tanpa Hasil <small>(30 Hari)</small></h3></div>
+        <ul id="ocNoResults" class="oc-list"></ul>
+      </section>
+    </div>
+
+    <section class="oc-card oc-card-wide" aria-label="Aktivitas Terbaru">
+      <div class="oc-title"><h3>Aktivitas Terbaru</h3></div>
+      <p id="ocActivitySum" class="oc-activity-sum"></p>
+      <div id="ocActivity"></div>
+    </section>
   </section>
 
   <!-- ADD / EDIT REPO MODAL (ADMIN ONLY) -->
