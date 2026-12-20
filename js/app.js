@@ -101,6 +101,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     onAuth: () => handleAuthAction()
   });
 
+  setupSideExtras();
   checkSavedAuth();
   setupEventListeners();
   initPickUI();
@@ -145,6 +146,29 @@ document.addEventListener("DOMContentLoaded", async () => {
     await db.logEvent("visit_source", detectVisitSource());
   }
 });
+
+// Isi menu "Kunjungi Saluran" dan teks bebas di menu samping dari js/config.js
+function setupSideExtras() {
+  const links = CONFIG.SOCIAL_LINKS || {};
+  const box = document.getElementById("sideChannel");
+  if (box) {
+    let any = false;
+    box.querySelectorAll("a[data-social]").forEach((a) => {
+      const href = String(links[a.dataset.social] || "").trim();
+      const ok = /^https:\/\//i.test(href);
+      if (ok) a.href = href;
+      a.hidden = !ok;
+      if (ok) any = true;
+    });
+    box.hidden = !any;
+  }
+  const note = document.getElementById("sideNote");
+  if (note) {
+    const text = String(CONFIG.SIDE_NOTE || "").trim();
+    note.textContent = text; // textContent: aman dari HTML sisipan
+    note.hidden = !text;
+  }
+}
 
 async function checkSavedAuth() {
   // Kalau login Google gagal, Supabase mengembalikan pesan error lewat URL
