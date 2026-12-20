@@ -91,7 +91,7 @@ export function initVaults({
       return;
     }
 
-    body.innerHTML = `<div class="loading-state">Memuat brankas...</div>`;
+    body.innerHTML = `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>Memuat brankas...</span></div>`;
     try {
       myVaults = await db.getMyVaults();
     } catch (err) {
@@ -157,7 +157,7 @@ export function initVaults({
     if (!body || !titleEl) return;
     currentVault = vault;
     titleEl.textContent = vault.name;
-    body.innerHTML = `<div class="loading-state">Memuat isi brankas...</div>`;
+    body.innerHTML = `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>Memuat isi brankas...</span></div>`;
 
     try {
       currentItems = await db.getVaultItems(vault.id);
@@ -305,7 +305,7 @@ export function initVaults({
     mainSection?.classList.add("hidden");
     adminSection?.classList.add("hidden");
     sharedSection.classList.remove("hidden");
-    sharedSection.innerHTML = `<div class="loading-state">Memuat brankas bersama...</div>`;
+    sharedSection.innerHTML = `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>Memuat brankas bersama...</span></div>`;
 
     let vault = null;
     try {

@@ -216,17 +216,18 @@ export const db = {
   },
 
   // --- AUTHENTICATION (USER BIASA VIA SUPABASE AUTH) ---
-  async signInUser(email, password) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  // Login & daftar hanya lewat akun Google (akun baru dibuat otomatis saat pertama kali masuk)
+  async signInWithGoogle() {
+    const redirectTo = window.location.origin + window.location.pathname;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo, queryParams: { prompt: "select_account" } }
+    });
     if (error) throw error;
-    return data.user;
   },
 
-  async signUpUser(email, password) {
-    const { data, error } = await supabase.auth.signUp({ email, password });
-    if (error) throw error;
-    await this.logEvent("user_signup", email);
-    return data.user;
+  onAuthChange(callback) {
+    return supabase.auth.onAuthStateChange(callback);
   },
 
   async signOutUser() {

@@ -2,7 +2,7 @@ import { CONFIG } from "./config.js";
 import { db } from "./supabase-client.js";
 import { fetchGitHubRepoInfo } from "./github-api.js";
 import { initTrelonsAgent } from "./trelons-agent.js";
-import { initBottomNav } from "./bottom-nav.js";
+import { initSideMenu } from "./side-menu.js";
 import { initVaults } from "./vault.js";
 import { escapeHtml, safeGithubUrl, buildGitCloneCmd } from "./security.js";
 
@@ -16,6 +16,8 @@ let state = {
   searchQuery: "",
   role: "guest", // 'guest' | 'user' | 'admin'
   userEmail: null,
+  userName: null,
+  userAvatar: null,
   isAdminView: false,
   editingRepoId: null,
   visibleCount: PAGE_SIZE,
@@ -24,7 +26,7 @@ let state = {
 
 let searchTimer = null; // penunda pencarian (debounce)
 let currentFiltered = []; // hasil filter terakhir, dipakai tombol "Lihat lebih"
-let bottomNav = null;
+let sideMenu = null;
 let vaults = null;
 let sharedModeActive = false;
 let pickMode = null; // null, atau { vault, existing:Set, max, selected:Set, saving } saat memilih repo untuk brankas
@@ -34,9 +36,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   vaults = initVaults({
     getRepos: () => state.repos,
     getRole: () => state.role,
-    openAuth: () => {
-      document.getElementById("authModal")?.classList.remove("hidden");
-    },
+    openAuth: () => signInWithGoogle(),
     showToast,
     escapeHtml,
     onExitShared: () => {
@@ -46,17 +46,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     onStartPick: (info) => startPickMode(info)
   });
 
-  bottomNav = initBottomNav({
+  sideMenu = initSideMenu({
+    onHome: () => goHome(),
+    onOpenVaults: () => {
+      // Tamu belum boleh membuka Brankas
+      if (state.role === "guest") {
+        showToast("Masuk dengan Google dulu untuk memakai Brankas.", true);
+        return;
+      }
+      // Sedang memilih repo: konfirmasi dulu kalau ada pilihan, lalu keluar dari mode pilih
+      if (pickMode && !leavePickMode()) return;
+      vaults.open();
+    },
     onToggleAdmin: () => {
       if (state.role !== "admin") return;
       state.isAdminView = !state.isAdminView;
       toggleAdminDashboard(state.isAdminView);
     },
-    onOpenVaults: () => {
-      // Sedang memilih repo: konfirmasi dulu kalau ada pilihan, lalu keluar dari mode pilih
-      if (pickMode && !leavePickMode()) return;
-      vaults.open();
-    }
+    onAuth: () => handleAuthAction()
   });
 
   checkSavedAuth();
@@ -93,20 +100,96 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 });
 
-function checkSavedAuth() {
-  db.getCurrentSession().then((session) => {
-    if (session?.user) {
-      const isOwner = session.user.email.toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase();
-      state.role = isOwner ? "admin" : "user";
-      state.userEmail = isOwner ? "Owner (Admin)" : session.user.email;
-    }
-    updateAuthUI();
+async function checkSavedAuth() {
+  // Kalau login Google gagal, Supabase mengembalikan pesan error lewat URL
+  const urlParams = new URLSearchParams(window.location.hash.slice(1) || window.location.search);
+  const oauthError = urlParams.get("error_description");
+  if (oauthError) {
+    sessionStorage.removeItem("rv_login_pending");
+    showToast("Gagal masuk: " + oauthError, true);
+    window.history.replaceState({}, "", window.location.pathname);
+  }
+
+  applySession(await db.getCurrentSession());
+  db.onAuthChange((event, session) => {
+    if (event === "INITIAL_SESSION") return;
+    // Ditunda satu tick supaya tidak memanggil Supabase di dalam callback-nya sendiri
+    setTimeout(() => applySession(session), 0);
   });
+}
+
+function applySession(session) {
+  const user = session?.user;
+  if (user?.email) {
+    const meta = user.user_metadata || {};
+    const isOwner = user.email.toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase();
+    state.role = isOwner ? "admin" : "user";
+    state.userEmail = user.email;
+    state.userName = meta.full_name || meta.name || user.email.split("@")[0];
+    state.userAvatar = meta.avatar_url || meta.picture || null;
+
+    if (sessionStorage.getItem("rv_login_pending")) {
+      sessionStorage.removeItem("rv_login_pending");
+      showToast(`Berhasil masuk sebagai ${state.userName}`);
+      if (isOwner) db.logEvent("admin_login", "Verified Owner Login");
+    }
+  } else {
+    state.role = "guest";
+    state.userEmail = null;
+    state.userName = null;
+    state.userAvatar = null;
+    if (state.isAdminView) {
+      state.isAdminView = false;
+      toggleAdminDashboard(false);
+    }
+  }
+  updateAuthUI();
+}
+
+async function signInWithGoogle() {
+  try {
+    sessionStorage.setItem("rv_login_pending", "1");
+    showToast("Mengarahkan ke Google...");
+    await db.signInWithGoogle();
+  } catch (err) {
+    sessionStorage.removeItem("rv_login_pending");
+    showToast(err.message || "Gagal membuka login Google.", true);
+  }
+}
+
+async function handleAuthAction() {
+  if (state.role === "guest") {
+    await signInWithGoogle();
+    return;
+  }
+  if (pickMode) exitPickMode();
+  try {
+    await db.signOutUser();
+  } catch (err) {
+    showToast(err.message || "Gagal keluar.", true);
+    return;
+  }
+  applySession(null);
+  showToast("Berhasil keluar");
+}
+
+// Menu "Dashboard": kembali ke halaman utama katalog
+function goHome() {
+  if (pickMode) return;
+  if (sharedModeActive) {
+    window.location.href = window.location.pathname;
+    return;
+  }
+  if (state.isAdminView) {
+    state.isAdminView = false;
+    toggleAdminDashboard(false);
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 async function loadRepositories() {
   const grid = document.getElementById("repoGrid");
-  grid.innerHTML = `<div class="loading-state">Memuat brankas dari cloud...</div>`;
+  grid.innerHTML = `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>Memuat brankas dari cloud...</span></div>`;
   ensureLoadMoreWrap().classList.add("hidden");
   try {
     state.repos = await db.getAllRepos();
@@ -118,32 +201,19 @@ async function loadRepositories() {
 }
 
 function updateAuthUI() {
-  const authBtn = document.getElementById("authBtn");
   const addRepoBtn = document.getElementById("addRepoBtn");
-  const roleBadge = document.getElementById("roleBadge");
   const brandTrigger = document.getElementById("brandSecretTrigger");
+  const isAdmin = state.role === "admin";
 
-  if (state.role === "admin") {
-    authBtn.textContent = "Sign Out";
-    addRepoBtn.classList.remove("hidden");
-    roleBadge.textContent = "OWNER";
-    roleBadge.className = "role-badge admin";
-    brandTrigger.title = "Klik Logo Brankas untuk buka/tutup Owner Console";
-  } else if (state.role === "user") {
-    authBtn.textContent = "Sign Out";
-    addRepoBtn.classList.add("hidden");
-    roleBadge.textContent = (state.userEmail || "User").split("@")[0];
-    roleBadge.className = "role-badge user";
-    brandTrigger.title = "RepoVault";
-  } else {
-    authBtn.textContent = "Sign In";
-    addRepoBtn.classList.add("hidden");
-    roleBadge.textContent = "Public";
-    roleBadge.className = "role-badge guest";
-    brandTrigger.title = "RepoVault";
-  }
+  addRepoBtn.classList.toggle("hidden", !isAdmin);
+  brandTrigger.title = isAdmin ? "Klik Logo Brankas untuk buka/tutup Owner Console" : "RepoVault";
 
-  bottomNav?.refresh({ role: state.role, userEmail: state.userEmail });
+  sideMenu?.refresh({
+    role: state.role,
+    name: state.userName,
+    email: state.userEmail,
+    avatarUrl: state.userAvatar
+  });
   vaults?.refresh();
 
   if (state.repos.length && !sharedModeActive) renderRepositories();
@@ -228,12 +298,8 @@ function repoCardHtml(repo) {
 
         ${
           safeUrl
-            ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="repo-title">
-                <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
-              </a>`
-            : `<span class="repo-title">
-                <span class="repo-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.name)}
-              </span>`
+            ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="repo-title">${escapeHtml(repo.name)}</a>`
+            : `<span class="repo-title">${escapeHtml(repo.name)}</span>`
         }
 
         <p class="repo-desc">${escapeHtml(repo.description || "")}</p>
@@ -242,6 +308,8 @@ function repoCardHtml(repo) {
 
         <div class="card-footer">
           <div class="repo-meta">
+            <span class="owner-tag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2.5h6.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>${escapeHtml(repo.owner)}</span>
+            <i class="meta-sep" aria-hidden="true"></i>
             <span class="lang-tag"><i class="dot"></i>${escapeHtml(repo.language || "Code")}</span>
             <span class="star-tag">★ ${escapeHtml(repo.stars || "0")}</span>
           </div>
@@ -481,81 +549,6 @@ function setupEventListeners() {
     }
   });
 
-  // Tombol Auth (Sign In / Sign Out)
-  document.getElementById("authBtn").addEventListener("click", async () => {
-    bottomNav?.closeMySheet?.();
-    if (state.role !== "guest") {
-      if (pickMode) exitPickMode();
-      await db.signOutUser();
-      state.role = "guest";
-      state.userEmail = null;
-      state.isAdminView = false;
-      toggleAdminDashboard(false);
-      updateAuthUI();
-      showToast("Berhasil Sign Out");
-    } else {
-      document.getElementById("authModal").classList.remove("hidden");
-    }
-  });
-
-  // Form Unified Login
-  document.getElementById("authForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const emailInput = document.getElementById("authEmailInput").value.trim().toLowerCase();
-    const passInput = document.getElementById("authPassInput").value.trim();
-    const mode = document.getElementById("authSubmitBtn").dataset.mode || "signin";
-
-    try {
-      if (mode === "signup") {
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
-          return showToast("Format email tidak valid.", true);
-        }
-        if (passInput.length < 10) {
-          return showToast("Kata sandi minimal 10 karakter.", true);
-        }
-        await db.signUpUser(emailInput, passInput);
-        showToast("Pendaftaran berhasil! Silakan Sign In.");
-      } else {
-        const user = await db.signInUser(emailInput, passInput);
-        const isOwner = user.email.toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase();
-
-        state.role = isOwner ? "admin" : "user";
-        state.userEmail = isOwner ? "Owner (Admin)" : user.email;
-
-        document.getElementById("authModal").classList.add("hidden");
-        document.getElementById("authForm").reset();
-        updateAuthUI();
-
-        if (isOwner) {
-          await db.logEvent("admin_login", "Verified Owner Login");
-          showToast("Owner Verified! Buka Console lewat logo atau menu My.");
-        } else {
-          showToast(`Masuk sebagai ${user.email}`);
-        }
-      }
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  // Switch Tab Sign In / Register
-  document.getElementById("toggleAuthMode").addEventListener("click", (e) => {
-    e.preventDefault();
-    const btn = document.getElementById("authSubmitBtn");
-    const title = document.getElementById("authModalTitle");
-    if (btn.dataset.mode === "signup") {
-      btn.dataset.mode = "signin";
-      btn.textContent = "Sign In";
-      title.textContent = "Access RepoVault";
-      e.target.textContent = "Belum punya akun? Daftar";
-    } else {
-      btn.dataset.mode = "signup";
-      btn.textContent = "Create Account";
-      title.textContent = "Register Account";
-      e.target.textContent = "Sudah punya akun? Sign In";
-    }
-  });
-
   // Tombol Buka Modal Add Repo (Floating)
   document.getElementById("addRepoBtn").addEventListener("click", () => {
     state.editingRepoId = null;
@@ -634,7 +627,6 @@ function setupEventListeners() {
   // Tutup Modal
   document.querySelectorAll(".close-modal").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.getElementById("authModal").classList.add("hidden");
       document.getElementById("repoModal").classList.add("hidden");
     });
   });
@@ -799,6 +791,7 @@ async function confirmPickMode() {
 }
 
 async function toggleAdminDashboard(show) {
+  sideMenu?.setActive(show && state.role === "admin" ? "owner" : "home");
   const vaultView = document.getElementById("vaultMainView");
   const adminView = document.getElementById("adminDashboardView");
 
@@ -863,9 +856,15 @@ async function renderAdminStats() {
   }
 }
 
+let toastTimer = null;
+const TOAST_OK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+const TOAST_ERR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v6M12 17h.01"/></svg>`;
+
 function showToast(msg, isError = false) {
   const toast = document.getElementById("toast");
-  toast.textContent = msg;
+  toast.querySelector(".toast-icon").innerHTML = isError ? TOAST_ERR : TOAST_OK;
+  toast.querySelector(".toast-text").textContent = msg;
   toast.className = `toast show ${isError ? "error" : ""}`;
-  setTimeout(() => toast.classList.remove("show"), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), isError ? 3400 : 2600);
 }
