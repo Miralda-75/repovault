@@ -1587,6 +1587,50 @@ body.side-open { overflow: hidden; }
 }
 .side-foot svg { width: 24px; height: 24px; flex-shrink: 0; }
 
+/* Kunjungi Saluran (dropdown) */
+.side-channel { margin-top: 0.25rem; }
+.side-channel summary { list-style: none; }
+.side-channel summary::-webkit-details-marker { display: none; }
+.side-chev { margin-left: auto; color: var(--ink-3); display: block; transition: transform 0.2s var(--ease-out); }
+.side-chev svg { width: 20px; height: 20px; display: block; }
+.side-channel[open] .side-chev { transform: rotate(180deg); }
+.side-channel[open] > summary { background: var(--paper-2); }
+.side-channel-list { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.35rem 0 0.2rem 1.1rem; }
+.side-channel-link {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-height: 46px;
+  padding: 0 0.9rem;
+  border-radius: 12px;
+  color: var(--ink);
+  font-size: var(--text-base);
+  text-decoration: none;
+}
+.side-channel-link:hover { background: var(--paper-2); }
+.side-channel-link svg { width: 22px; height: 22px; flex-shrink: 0; color: var(--accent); }
+.side-channel[hidden], .side-channel-link[hidden], .side-note[hidden] { display: none !important; }
+
+/* Garis pemisah di atas tombol Masuk/Keluar */
+.side-sep { height: 1px; margin: 0.75rem 0; background: var(--line); }
+
+/* Teks bebas di tengah, mengisi ruang kosong antara tombol Keluar dan footer versi */
+.side-note {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0.75rem 0 0;
+  padding: 1rem 0.5rem;
+  min-height: 72px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  text-align: center;
+  white-space: pre-line;
+}
+
 /* Tekstur kertas halus */
 body::before {
   content: "";
