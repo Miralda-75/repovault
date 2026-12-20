@@ -46,7 +46,7 @@ function applyTheme(mode) {
   updateThemeColorMeta();
 }
 
-export function initSideMenu({ onHome, onOpenVaults, onToggleAdmin, onAuth } = {}) {
+export function initSideMenu({ onHome, onOpenVaults, onOpenTrelons, onToggleAdmin, onAuth } = {}) {
   const $ = (id) => document.getElementById(id);
   const toggleBtn = $("accountBtn");
   const menu = $("sideMenu");
@@ -101,9 +101,9 @@ export function initSideMenu({ onHome, onOpenVaults, onToggleAdmin, onAuth } = {
     close({ restoreFocus: false });
     if (action === "home") onHome?.();
     else if (action === "vaults") onOpenVaults?.();
+    else if (action === "trelons") onOpenTrelons?.();
     else if (action === "owner") onToggleAdmin?.();
     else if (action === "auth") onAuth?.();
-    // "trelons": modal dibuka oleh trelons-agent.js lewat id tombol yang sama
   });
 
   // Tema: saklar nyala = Light Mode, mati = Dark Mode
@@ -176,9 +176,10 @@ export function initSideMenu({ onHome, onOpenVaults, onToggleAdmin, onAuth } = {
         authBtn.innerHTML = `${GOOGLE_G}<span>Masuk dengan Google</span>`;
       }
     },
-    // Tandai menu yang sedang aktif: "home" atau "owner"
+    // Tandai menu yang sedang aktif: "home", "trelons", atau "owner"
     setActive(name) {
       $("sideHomeBtn")?.classList.toggle("is-active", name === "home");
+      $("trelonsNavBtn")?.classList.toggle("is-active", name === "trelons");
       ownerBtn?.classList.toggle("is-active", name === "owner");
     }
   };

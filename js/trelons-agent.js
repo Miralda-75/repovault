@@ -1,17 +1,52 @@
+// Trelons AI — halaman penuh (<section id="trelonsView">), dibuka dari menu samping lewat app.js.
 // options (opsional, untuk mode Owner "tambah repo dari GitHub" & verifikasi login user):
-//   isOwner()         -> true kalau yang login adalah owner
+//   isOwner()         -> true kalau yang login adalah owner (menentukan chip template yang tampil)
 //   getAccessToken()  -> token sesi Supabase user yang login (diverifikasi di server)
 //   addRepo(payload)  -> simpan 1 repo ke Supabase (db.addRepo)
 //   refresh()         -> muat ulang daftar repo setelah selesai menambah
+// Mengembalikan { refreshChips(), focusInput() } untuk dipanggil app.js.
+
+const ICONS = {
+  arrow: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
+  chart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>`,
+  bulb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>`,
+  star: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.2 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/></svg>`,
+  users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.3c2.2.6 3.5 2.5 3.5 5.7"/></svg>`,
+  spark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5c.8 5.5 3.9 8.7 9.5 9.5-5.6.8-8.7 4-9.5 9.5-.8-5.5-3.9-8.7-9.5-9.5 5.6-.8 8.7-4 9.5-9.5z"/></svg>`,
+  book: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></svg>`,
+  search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`
+};
+
+// Chip template untuk OWNER (simulasi pertanyaan owner)
+const OWNER_CHIPS = [
+  { label: "Performa website", prompt: "Bagaimana performa website hari ini?", icon: "chart" },
+  { label: "Apa yang paling dicari", prompt: "Apa yang paling dicari pengguna?", icon: "bulb" },
+  { label: "Repo paling populer", prompt: "Repo apa yang paling populer?", icon: "star" },
+  { label: "Statistik pengunjung", prompt: "Tampilkan statistik pengunjung website", icon: "users" }
+];
+
+// Chip template untuk USER BIASA / TAMU (pencarian repo)
+const GUEST_CHIPS = [
+  { label: "Cariin repo AI", prompt: "Cariin repo AI", icon: "spark" },
+  { label: "Repo paling banyak bintang", prompt: "Repo paling banyak bintang", icon: "star" },
+  { label: "Repo buat pemula", prompt: "Repo buat pemula", icon: "book" },
+  { label: "Cariin repo OpenClaw", prompt: "Cariin repo OpenClaw", icon: "search" }
+];
+
 export function initTrelonsAgent(getReposCallback, locateRepoCallback, options = {}) {
-  const openBtn = document.getElementById("trelonsNavBtn");
-  const closeBtn = document.getElementById("closeTrelonsBtn");
-  const modal = document.getElementById("trelonsModal");
+  const view = document.getElementById("trelonsView");
   const form = document.getElementById("trelonsForm");
   const input = document.getElementById("trelonsInput");
+  const sendBtn = document.getElementById("trelonsSendBtn");
   const chatBox = document.getElementById("trelonsChatBox");
+  const chipsEl = document.getElementById("trelonsChips");
   const chatHistory = [];
   let busy = false;
+  let started = false; // sudah ada pesan user -> chip diringkas jadi satu baris
+
+  if (!view || !form || !input || !chatBox || !chipsEl) {
+    return { refreshChips() {}, focusInput() {} };
+  }
 
   // Ringkasan katalog repo untuk server: dipotong sama seperti di server (110 & 80 karakter) dan
   // dibuat ulang hanya saat daftar repo berganti, bukan di setiap pesan.
@@ -27,6 +62,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
         owner: r.owner,
         category: r.category,
         language: r.language,
+        stars: r.stars,
         description: clip(r.description, 110),
         notes: clip(r.notes, 80)
       }));
@@ -34,32 +70,52 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
     return contextCache;
   }
 
-  if (!openBtn || !modal) return;
-
-  openBtn.addEventListener("click", () => {
-    modal.classList.remove("hidden");
-    input.focus();
-  });
-
-  closeBtn.addEventListener("click", () => {
-    modal.classList.add("hidden");
-  });
-
-  // Quick prompt chips
-  document.querySelectorAll(".trelons-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      input.value = chip.dataset.prompt;
-      form.dispatchEvent(new Event("submit"));
+  /* ---------- Chip template (beda untuk owner & tamu/user biasa) ---------- */
+  function renderChips() {
+    const owner = options.isOwner ? options.isOwner() : false;
+    const role = owner ? "owner" : "guest";
+    if (chipsEl.dataset.role === role && chipsEl.children.length > 0) return;
+    chipsEl.dataset.role = role;
+    chipsEl.innerHTML = "";
+    (owner ? OWNER_CHIPS : GUEST_CHIPS).forEach((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tv-chip";
+      btn.dataset.prompt = c.prompt;
+      btn.innerHTML =
+        `<span class="tv-chip-ico">${ICONS[c.icon]}</span>` +
+        `<span class="tv-chip-text">${escapeHtml(c.label)}</span>` +
+        `<span class="tv-chip-arrow">${ICONS.arrow}</span>`;
+      chipsEl.appendChild(btn);
     });
+  }
+
+  // Klik chip = langsung kirim pertanyaannya ke Trelons
+  chipsEl.addEventListener("click", (e) => {
+    const chip = e.target.closest(".tv-chip");
+    if (chip && !busy) send(chip.dataset.prompt);
   });
 
-  form.addEventListener("submit", async (e) => {
+  form.addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = input.value.trim();
+    send(input.value);
+  });
+
+  async function send(rawText) {
+    const text = String(rawText || "").trim();
     if (!text || busy) return;
 
+    const refocus = document.activeElement === input;
     busy = true;
     input.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    chipsEl.classList.add("is-busy");
+
+    if (!started) {
+      started = true;
+      chipsEl.classList.add("is-compact");
+    }
+
     appendMessage("user", text);
     input.value = "";
 
@@ -111,19 +167,21 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       chatHistory.push({ role: "user", content: text });
       chatHistory.push({ role: "assistant", content: data.reply });
 
-      const matchedRepos = allRepos.filter((r) => (data.recommended_ids || []).includes(r.id));
-      appendMessage("agent", data.reply, matchedRepos, locateRepoCallback, closeModal);
+      // Pertahankan urutan dari server (hasil pencarian sudah diurutkan: nama persis dulu, lalu bintang terbanyak)
+      const byId = new Map(allRepos.map((r) => [Number(r.id), r]));
+      const matchedRepos = (data.recommended_ids || []).map((id) => byId.get(Number(id))).filter(Boolean);
+      appendMessage("agent", data.reply, matchedRepos);
     } catch (err) {
       removeLoading(loadingId);
       appendMessage("agent", "⚠️ Koneksi ke Trelons terputus. Pastikan sudah deploy di Vercel.");
     } finally {
       busy = false;
       input.disabled = false;
-      input.focus();
+      if (sendBtn) sendBtn.disabled = false;
+      chipsEl.classList.remove("is-busy");
+      if (refocus) input.focus({ preventScroll: true });
     }
-  });
-
-  const closeModal = () => modal.classList.add("hidden");
+  }
 
   // Simpan kandidat dari GitHub ke vault lewat db.addRepo (sama seperti form Add Repo).
   // Mengembalikan teks ringkasan buat riwayat chat.
@@ -177,7 +235,7 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
     if (failed.length > 0) {
       summary += ` (${failed.length} gagal disimpan: ${failed[0].message})`;
     }
-    appendMessage("agent", summary, matched, locateRepoCallback, closeModal);
+    appendMessage("agent", summary, matched);
     if (note) appendMessage("agent", note);
 
     const names = added.map((c) => `${c.owner}/${c.name}`).join(", ");
@@ -204,57 +262,71 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       .join("");
   }
 
-  function appendMessage(sender, text, repos = [], onLocate = null, onCloseModal = null) {
+  const AVATAR = `<img class="tv-avatar" src="img/trelons-logo.png" alt="" width="36" height="36" decoding="async" />`;
+
+  function scrollToEnd() {
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+    });
+  }
+
+  function appendMessage(sender, text, repos = []) {
     const msgDiv = document.createElement("div");
-    msgDiv.className = `trelons-msg ${sender}`;
+    msgDiv.className = `tv-msg ${sender}`;
+
+    const body = document.createElement("div");
+    body.className = "tv-body";
 
     const bubble = document.createElement("div");
-    bubble.className = "trelons-bubble";
+    bubble.className = "tv-bubble";
     if (sender === "agent") {
       bubble.innerHTML = formatAgentReply(text);
     } else {
       bubble.textContent = text;
     }
-    msgDiv.appendChild(bubble);
+    body.appendChild(bubble);
 
     if (repos.length > 0) {
       const cardsWrap = document.createElement("div");
-      cardsWrap.className = "trelons-rec-list";
+      cardsWrap.className = "tv-recs";
 
       repos.forEach((repo) => {
+        const desc = clip(String(repo.description || "").replace(/\s+/g, " ").trim(), 140);
         const item = document.createElement("div");
-        item.className = "trelons-rec-card";
+        item.className = "tv-rec";
         item.innerHTML = `
-          <div style="min-width: 0; flex: 1;">
-            <strong style="display: block; word-break: break-word;">${escapeHtml(repo.owner)}/${escapeHtml(repo.name)}</strong>
-            <span class="trelons-rec-meta">${escapeHtml(repo.category)} • ${escapeHtml(repo.language)}</span>
+          <div class="tv-rec-main">
+            <strong class="tv-rec-name">${escapeHtml(repo.owner)}/${escapeHtml(repo.name)}</strong>
+            ${desc ? `<p class="tv-rec-desc">${escapeHtml(desc)}</p>` : ""}
+            <span class="tv-rec-meta"><span class="tv-rec-star">★ ${escapeHtml(repo.stars || "0")}</span> · ${escapeHtml(repo.category)} · ${escapeHtml(repo.language || "Code")}</span>
           </div>
-          <button type="button" class="btn btn-primary btn-sm trelons-go-btn" style="flex-shrink: 0; padding: 6px 12px; font-size: 12px; width: auto; min-width: unset;">Go</button>
+          <button type="button" class="btn btn-primary btn-sm tv-rec-btn">Lihat Repo</button>
         `;
 
         item.querySelector("button").addEventListener("click", () => {
-          if (onCloseModal) onCloseModal();
-          if (onLocate) onLocate(repo.id);
+          if (locateRepoCallback) locateRepoCallback(repo.id);
         });
 
         cardsWrap.appendChild(item);
       });
 
-      msgDiv.appendChild(cardsWrap);
+      body.appendChild(cardsWrap);
     }
 
+    if (sender === "agent") msgDiv.insertAdjacentHTML("afterbegin", AVATAR);
+    msgDiv.appendChild(body);
     chatBox.appendChild(msgDiv);
-    chatBox.scrollTop = chatBox.scrollHeight;
+    scrollToEnd();
   }
 
   function appendLoading(text = "Trelons sedang memindai brankas...") {
     const id = "loading_" + Date.now();
     const div = document.createElement("div");
     div.id = id;
-    div.className = "trelons-msg agent";
-    div.innerHTML = `<div class="trelons-bubble typing">${escapeHtml(text)}</div>`;
+    div.className = "tv-msg agent";
+    div.innerHTML = `${AVATAR}<div class="tv-body"><div class="tv-bubble typing">${escapeHtml(text)}</div></div>`;
     chatBox.appendChild(div);
-    chatBox.scrollTop = chatBox.scrollHeight;
+    scrollToEnd();
     return id;
   }
 
@@ -269,4 +341,12 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   }
+
+  renderChips();
+
+  return {
+    // Dipanggil app.js saat halaman dibuka / saat login-logout berganti (chip ikut berganti sesuai role)
+    refreshChips: renderChips,
+    focusInput: () => input.focus({ preventScroll: true })
+  };
 }

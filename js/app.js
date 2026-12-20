@@ -19,6 +19,7 @@ let state = {
   userName: null,
   userAvatar: null,
   isAdminView: false,
+  isTrelonsView: false,
   editingRepoId: null,
   visibleCount: PAGE_SIZE,
   userBookmarks: JSON.parse(localStorage.getItem("rv_user_bookmarks") || "[]")
@@ -27,6 +28,7 @@ let state = {
 let searchTimer = null; // penunda pencarian (debounce)
 let currentFiltered = []; // hasil filter terakhir, dipakai tombol "Lihat lebih"
 let sideMenu = null;
+let trelons = null;
 let vaults = null;
 let sharedModeActive = false;
 let pickMode = null; // null, atau { vault, existing:Set, max, selected:Set, saving } saat memilih repo untuk brankas
@@ -48,6 +50,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   sideMenu = initSideMenu({
     onHome: () => goHome(),
+    onOpenTrelons: () => openTrelons(),
     onOpenVaults: () => {
       // Tamu belum boleh membuka Brankas
       if (state.role === "guest") {
@@ -70,7 +73,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupEventListeners();
   initPickUI();
 
-  initTrelonsAgent(
+  trelons = initTrelonsAgent(
     () => state.repos,
     (repoId) => locateRepoInVault(repoId),
     {
@@ -180,11 +183,24 @@ function goHome() {
     window.location.href = window.location.pathname;
     return;
   }
-  if (state.isAdminView) {
-    state.isAdminView = false;
-    toggleAdminDashboard(false);
-  }
+  if (state.isAdminView || state.isTrelonsView) showView("vault");
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// Menu "Trelons": buka halaman penuh Trelons AI
+async function openTrelons() {
+  if (pickMode && !leavePickMode()) return;
+  // Dibuka dari tampilan brankas bersama (?b=): keluar dulu supaya katalog repo termuat untuk Trelons
+  if (sharedModeActive) {
+    window.history.replaceState({}, "", window.location.pathname);
+    document.getElementById("sharedVaultView")?.classList.add("hidden");
+    sharedModeActive = false;
+    await loadRepositories();
+  }
+  showView("trelons");
+  trelons?.refreshChips();
+  window.scrollTo({ top: 0 });
+  if (window.matchMedia?.("(pointer: fine)").matches) trelons?.focusInput();
 }
 
 async function loadRepositories() {
@@ -215,6 +231,7 @@ function updateAuthUI() {
     avatarUrl: state.userAvatar
   });
   vaults?.refresh();
+  trelons?.refreshChips();
 
   if (state.repos.length && !sharedModeActive) renderRepositories();
 }
@@ -458,10 +475,7 @@ function locateRepoInVault(repoId) {
     document.getElementById("vaultMainView")?.classList.remove("hidden");
     sharedModeActive = false;
   }
-  if (state.isAdminView) {
-    state.isAdminView = false;
-    toggleAdminDashboard(false);
-  }
+  if (state.isAdminView || state.isTrelonsView) showView("vault");
   clearTimeout(searchTimer);
   state.activeCategory = "All";
   state.searchQuery = "";
@@ -624,6 +638,12 @@ function setupEventListeners() {
     toggleAdminDashboard(false);
   });
 
+  // Tombol Kembali di halaman Trelons AI
+  document.getElementById("trelonsBackBtn")?.addEventListener("click", () => {
+    showView("vault");
+    window.scrollTo({ top: 0 });
+  });
+
   // Tutup Modal
   document.querySelectorAll(".close-modal").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -684,10 +704,7 @@ async function startPickMode({ vault, existingRepoIds = [], maxItems = 10 } = {}
     sharedModeActive = false;
     await loadRepositories();
   }
-  if (state.isAdminView) {
-    state.isAdminView = false;
-    await toggleAdminDashboard(false);
-  }
+  if (state.isAdminView || state.isTrelonsView) showView("vault");
   if (!state.repos.length) await loadRepositories();
 
   pickMode = { vault, existing, max: maxItems, selected: new Set(), saving: false };
@@ -790,18 +807,24 @@ async function confirmPickMode() {
   await vaults?.reopenDetail(vault);
 }
 
-async function toggleAdminDashboard(show) {
-  sideMenu?.setActive(show && state.role === "admin" ? "owner" : "home");
-  const vaultView = document.getElementById("vaultMainView");
-  const adminView = document.getElementById("adminDashboardView");
+// Satu tampilan utama aktif sekali waktu: "vault" (katalog), "owner" (Owner Console), "trelons" (Trelons AI)
+function showView(name) {
+  const views = { vault: "vaultMainView", owner: "adminDashboardView", trelons: "trelonsView" };
+  Object.entries(views).forEach(([key, id]) => {
+    document.getElementById(id)?.classList.toggle("hidden", key !== name);
+  });
+  state.isAdminView = name === "owner";
+  state.isTrelonsView = name === "trelons";
+  document.body.classList.toggle("in-trelons", name === "trelons");
+  sideMenu?.setActive(name === "vault" ? "home" : name);
+}
 
+async function toggleAdminDashboard(show) {
   if (show && state.role === "admin") {
-    vaultView.classList.add("hidden");
-    adminView.classList.remove("hidden");
+    showView("owner");
     await renderAdminStats();
   } else {
-    vaultView.classList.remove("hidden");
-    adminView.classList.add("hidden");
+    showView("vault");
   }
 }
 
