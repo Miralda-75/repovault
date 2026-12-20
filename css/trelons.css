@@ -116,6 +116,23 @@ body.in-trelons .nav-trelons-title {
   color: var(--paper);
   border-bottom-right-radius: 4px;
 }
+/* Isi jawaban AI: paragraf & daftar bernomor rapi, rata kiri */
+.tv-bubble .tv-p { margin: 0; }
+.tv-bubble .tv-p + .tv-p,
+.tv-bubble .tv-p + .tv-list,
+.tv-bubble .tv-list + .tv-p { margin-top: 0.7rem; }
+.tv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.tv-li { display: flex; gap: 0.5rem; align-items: flex-start; text-align: left; }
+.tv-li-n { flex-shrink: 0; min-width: 1.4em; font-weight: 600; color: var(--accent); }
+.tv-li-t { flex: 1; min-width: 0; }
+
 .tv-bubble.typing {
   color: var(--ink-3);
   font-size: var(--text-sm);
