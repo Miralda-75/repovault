@@ -13,3 +13,4 @@ export const CONFIG = {
 
   SIDE_NOTE: "Masih Pemula bang Jangan di Bully hhe:)"
 };
+
