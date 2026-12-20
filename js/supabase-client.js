@@ -158,13 +158,15 @@ export const db = {
   // --- ANALYTICS & TRACKING ---
   async logEvent(eventType, detail = "") {
     try {
-      await supabase.from("analytics_events").insert([
+      const { error } = await supabase.from("analytics_events").insert([
         {
           event_type: eventType,
           detail,
           visitor_id: getVisitorId()
         }
       ]);
+      // supabase-js tidak melempar error saat insert ditolak (RLS / constraint), jadi cek manual
+      if (error) console.warn(`Analytics "${eventType}" ditolak database:`, error.message || error);
     } catch (err) {
       console.warn("Analytics log skipped:", err);
     }

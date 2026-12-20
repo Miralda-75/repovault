@@ -314,10 +314,10 @@ export function renderTrend(el, stats) {
       return `
       <div class="oc-bar${last ? " is-last" : ""}" title="${escapeHtml(d.day)}: ${d.visitors} pengunjung, ${d.github_clicks} klik GitHub">
         <div class="oc-bar-track">
-          ${last ? `<b class="oc-bubble">${escapeHtml(fmtNum(d.visitors))}</b>` : ""}
           <i style="height:${h}%"></i>
         </div>
         <span>${escapeHtml(dayLabel(d.day, i))}</span>
+        <strong class="oc-bar-n">${escapeHtml(fmtNum(d.visitors))}</strong>
       </div>`;
     })
     .join("");

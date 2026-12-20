@@ -44,6 +44,22 @@ let vaults = null;
 let sharedModeActive = false;
 let ownerStatsCache = null; // { at, data } — dipakai Owner Console & chip owner Trelons
 const OWNER_STATS_TTL = 60 * 1000;
+
+// Ingat halaman terakhir (katalog / owner / trelons) supaya refresh browser tidak balik ke dashboard.
+const VIEW_KEY = "rv_view";
+let restoreView = null;
+try {
+  restoreView = sessionStorage.getItem(VIEW_KEY);
+} catch {
+  restoreView = null;
+}
+function saveView(name) {
+  try {
+    sessionStorage.setItem(VIEW_KEY, name);
+  } catch {
+    // sessionStorage diblokir -> abaikan
+  }
+}
 let noResultTimer = null; // penunda pencatatan pencarian tanpa hasil
 const loggedNoResults = new Set(); // query yang sudah dicatat di sesi ini (tidak dicatat dua kali)
 let pickMode = null; // null, atau { vault, existing:Set, max, selected:Set, saving } saat memilih repo untuk brankas
@@ -117,6 +133,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadRepositories();
   }
 
+  if (restoreView === "trelons" && !sharedModeActive) {
+    restoreView = null;
+    await openTrelons();
+  }
+
   if (!sessionStorage.getItem("rv_session_logged")) {
     sessionStorage.setItem("rv_session_logged", "1");
     await db.logEvent("page_view", "Visited RepoVault");
@@ -169,6 +190,14 @@ function applySession(session) {
     }
   }
   updateAuthUI();
+
+  // Pulihkan Owner Console setelah refresh (hanya sekali, dan hanya untuk owner)
+  if (restoreView === "owner") {
+    restoreView = null;
+    if (state.role === "admin") toggleAdminDashboard(true);
+  } else if (state.role === "guest") {
+    restoreView = null;
+  }
 }
 
 async function signInWithGoogle() {
@@ -698,12 +727,6 @@ function setupEventListeners() {
     }
   });
 
-  // Tombol Back to Vault di halaman Admin
-  document.getElementById("backToVaultBtn").addEventListener("click", () => {
-    state.isAdminView = false;
-    toggleAdminDashboard(false);
-  });
-
   // Tombol Perbarui di Owner Console
   document.getElementById("ocRefreshBtn")?.addEventListener("click", () => renderAdminStats({ force: true }));
 
@@ -884,6 +907,7 @@ function showView(name) {
   });
   state.isAdminView = name === "owner";
   state.isTrelonsView = name === "trelons";
+  saveView(name);
   document.body.classList.toggle("in-trelons", name === "trelons");
   sideMenu?.setActive(name === "vault" ? "home" : name);
 }
@@ -958,7 +982,15 @@ async function loadHealth() {
       cache: "no-store"
     });
     if (!res.ok) {
-      return { error: res.status === 404 ? "Endpoint /api/health belum ter-deploy." : "Kesehatan sistem tidak bisa dibaca." };
+      let serverMsg = "";
+      try {
+        serverMsg = (await res.json())?.error || "";
+      } catch {
+        // respons bukan JSON
+      }
+      console.warn("/api/health gagal:", res.status, serverMsg);
+      if (res.status === 404) return { error: "Endpoint /api/health belum ter-deploy." };
+      return { error: `Kesehatan sistem gagal dibaca (${res.status}${serverMsg ? ": " + serverMsg : ""}).` };
     }
     return await res.json();
   } catch {
