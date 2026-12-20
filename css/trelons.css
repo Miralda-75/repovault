@@ -7,6 +7,10 @@ body.in-trelons .floating-dock {
   display: none;
 }
 
+/* Logo RepoVault (gambar) di navbar */
+.brand-logo-box { background: none; overflow: hidden; }
+.brand-logo-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
 /* ===== LAYOUT APP-SHELL =====
    Selama di halaman Trelons: halaman TIDAK scroll. Navbar atas + kolom input tetap diam,
    hanya area chat (#trelonsChatBox) yang scroll. */
@@ -21,9 +25,10 @@ body.in-trelons {
 }
 body.in-trelons .navbar { flex-shrink: 0; }
 
-/* Navbar: logo + tulisan RepoVault diganti judul "Trelons AI" di tengah; tombol akun tetap di kanan */
+/* Navbar: logo di kiri, judul "Trelons AI" di tengah, tombol akun di kanan */
 .nav-trelons-title { display: none; }
-body.in-trelons .brand-group { display: none; }
+/* Logo RepoVault tetap tampil sebagai identitas; hanya tulisannya disembunyikan */
+body.in-trelons .brand-title-loop { display: none; }
 body.in-trelons .navbar > .account-btn { margin-left: auto; }
 body.in-trelons .nav-trelons-title {
   display: block;
