@@ -242,24 +242,39 @@ export function initTrelonsAgent(getReposCallback, locateRepoCallback, options =
     return `${summary} ${names}`;
   }
 
+  // Rapikan jawaban AI: paragraf terpisah, poin bernomor (1. 2. 3. / 1) 2) 3)) satu per baris rata kiri.
   function formatAgentReply(rawText) {
-    let safe = escapeHtml(rawText || "");
-    safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-    safe = safe.replace(/\*/g, "");
-    safe = safe.replace(/([:.])\s+(\d+\.\s)/g, "$1\n\n$2");
+    let text = String(rawText || "").replace(/\r/g, "").replace(/\*\*/g, "").replace(/(^|\n)\s*#+\s*/g, "$1");
 
-    const paragraphs = safe
-      .split(/\n{2,}/)
-      .map((p) => p.trim().replace(/\n/g, "<br>"))
-      .filter(Boolean);
-
-    if (paragraphs.length <= 1) {
-      return safe.replace(/\n/g, "<br>");
+    // Daftar bernomor yang nyambung dalam satu baris ("... 1) a 2) b 3) c") dipecah per poin
+    if (/(^|[\s:;])1[.)]\s+\S/.test(text) && /\s2[.)]\s+\S/.test(text)) {
+      text = text.replace(/\s+(\d{1,2})[.)]\s+(?=\S)/g, "\n$1. ").replace(/^(\d{1,2})[.)]\s+/, "$1. ");
     }
 
-    return paragraphs
-      .map((p, idx) => `<p style="margin: ${idx === 0 ? "0" : "0.65rem 0 0"};">${p}</p>`)
-      .join("");
+    const lines = text.split("\n").map((l) => l.trim());
+    const html = [];
+    let list = [];
+    const flushList = () => {
+      if (!list.length) return;
+      html.push(`<ol class="tv-list">${list.join("")}</ol>`);
+      list = [];
+    };
+
+    lines.forEach((line) => {
+      const m = /^(\d{1,2})[.)]\s+(.*)$/.exec(line);
+      const b = !m && /^[-•]\s+(.*)$/.exec(line);
+      if (m) {
+        list.push(`<li class="tv-li"><span class="tv-li-n">${m[1]}.</span><span class="tv-li-t">${escapeHtml(m[2])}</span></li>`);
+      } else if (b) {
+        list.push(`<li class="tv-li"><span class="tv-li-n">•</span><span class="tv-li-t">${escapeHtml(b[1])}</span></li>`);
+      } else {
+        flushList();
+        html.push(line ? `<p class="tv-p">${escapeHtml(line.replace(/\*/g, ""))}</p>` : "");
+      }
+    });
+    flushList();
+
+    return html.filter(Boolean).join("") || escapeHtml(text);
   }
 
   const AVATAR = `<img class="tv-avatar" src="img/trelons-logo.png" alt="" width="36" height="36" decoding="async" />`;

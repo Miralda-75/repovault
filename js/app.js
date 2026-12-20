@@ -490,15 +490,44 @@ function locateRepoInVault(repoId) {
   if (idx >= PAGE_SIZE) state.visibleCount = Math.ceil((idx + 1) / PAGE_SIZE) * PAGE_SIZE;
 
   renderRepositories();
+  scrollToRepoCard(repoId);
+}
 
-  setTimeout(() => {
-    const card = document.querySelector(`.repo-card[data-id="${repoId}"]`);
-    if (card) {
-      card.scrollIntoView({ behavior: "smooth", block: "center" });
+// Scroll presisi ke kartu repo. Kartu di luar layar memakai content-visibility:auto (tinggi perkiraan 300px),
+// jadi posisinya bergeser saat kartu-kartu di atasnya ikut dirender. Karena itu posisi diukur ulang & dikoreksi
+// beberapa kali sampai kartu benar-benar di tengah layar.
+function scrollToRepoCard(repoId) {
+  const sel = `.repo-card[data-id="${repoId}"]`;
+  const navH = () => document.querySelector(".navbar")?.offsetHeight || 0;
+  let tries = 0;
+  let pulsed = false;
+
+  const step = () => {
+    const card = document.querySelector(sel);
+    if (!card) {
+      if (tries++ < 15) setTimeout(step, 80);
+      return;
+    }
+    const rect = card.getBoundingClientRect();
+    const visibleH = window.innerHeight - navH();
+    const wantTop = navH() + Math.max(8, (visibleH - rect.height) / 2);
+    const delta = rect.top - wantTop;
+
+    if (Math.abs(delta) > 6 && tries < 12) {
+      window.scrollBy({ top: delta, behavior: "auto" });
+      tries++;
+      requestAnimationFrame(() => setTimeout(step, 60));
+      return;
+    }
+    if (!pulsed) {
+      pulsed = true;
       card.classList.add("highlight-pulse");
       setTimeout(() => card.classList.remove("highlight-pulse"), 2600);
     }
-  }, 100);
+  };
+
+  // beri waktu halaman vault tampil & dirender dulu
+  requestAnimationFrame(() => setTimeout(step, 60));
 }
 
 function setupEventListeners() {
