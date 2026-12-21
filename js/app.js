@@ -188,12 +188,28 @@ async function checkSavedAuth() {
   });
 }
 
+// Cek owner di server (/api/whoami). Email admin tidak lagi ada di kode browser.
+let ownerCheckSeq = 0;
+async function checkOwnerRemote(session) {
+  try {
+    const r = await fetch("/api/whoami", {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store"
+    });
+    if (!r.ok) return false;
+    const d = await r.json();
+    return d.owner === true;
+  } catch {
+    return false;
+  }
+}
+
 function applySession(session) {
   const user = session?.user;
+  const seq = ++ownerCheckSeq;
   if (user?.email) {
     const meta = user.user_metadata || {};
-    const isOwner = user.email.toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase();
-    state.role = isOwner ? "admin" : "user";
+    state.role = "user"; // naik jadi "admin" hanya setelah server mengonfirmasi
     state.userEmail = user.email;
     state.userName = meta.full_name || meta.name || user.email.split("@")[0];
     state.userAvatar = meta.avatar_url || meta.picture || null;
@@ -201,28 +217,38 @@ function applySession(session) {
     if (sessionStorage.getItem("rv_login_pending")) {
       sessionStorage.removeItem("rv_login_pending");
       showToast(`Berhasil masuk sebagai ${state.userName}`);
-      if (isOwner) db.logEvent("admin_login", "Verified Owner Login");
     }
-  } else {
-    state.role = "guest";
-    ownerStatsCache = null; // data statistik milik owner tidak boleh tersisa setelah logout
-    state.userEmail = null;
-    state.userName = null;
-    state.userAvatar = null;
-    if (state.isAdminView) {
-      state.isAdminView = false;
-      toggleAdminDashboard(false);
-    }
+    updateAuthUI();
+
+    checkOwnerRemote(session).then((isOwner) => {
+      if (seq !== ownerCheckSeq) return; // sesi sudah berganti / logout
+      if (!isOwner) {
+        if (restoreView === "owner") restoreView = null;
+        return;
+      }
+      state.role = "admin";
+      updateAuthUI();
+      db.logEvent("admin_login", "Verified Owner Login");
+      // Pulihkan Owner Console setelah refresh (hanya sekali, dan hanya untuk owner)
+      if (restoreView === "owner") {
+        restoreView = null;
+        toggleAdminDashboard(true);
+      }
+    });
+    return;
+  }
+
+  state.role = "guest";
+  ownerStatsCache = null; // data statistik milik owner tidak boleh tersisa setelah logout
+  state.userEmail = null;
+  state.userName = null;
+  state.userAvatar = null;
+  restoreView = null;
+  if (state.isAdminView) {
+    state.isAdminView = false;
+    toggleAdminDashboard(false);
   }
   updateAuthUI();
-
-  // Pulihkan Owner Console setelah refresh (hanya sekali, dan hanya untuk owner)
-  if (restoreView === "owner") {
-    restoreView = null;
-    if (state.role === "admin") toggleAdminDashboard(true);
-  } else if (state.role === "guest") {
-    restoreView = null;
-  }
 }
 
 async function signInWithGoogle() {
