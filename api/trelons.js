@@ -34,7 +34,7 @@ const FALLBACK_GUEST_MAX_PER_MIN = 3;
 const fallbackBuckets = new Map();
 
 // Origin default bila ALLOWED_ORIGINS belum diisi di Vercel (ganti ke domain produksimu)
-const DEFAULT_ALLOWED_ORIGINS = ["https://repovault.vercel.app"];
+const DEFAULT_ALLOWED_ORIGINS = ["https://repovault-555.vercel.app", "https://repovault.vercel.app"];
 
 const estTokens = (s) => Math.ceil(String(s || "").length / 3);
 const stripThink = (s) => String(s || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
@@ -680,8 +680,11 @@ const LIMITS = {
 const limiterConfigured = () => Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY);
 
 function clientIp(req) {
-  const xf = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
-  return (xf || String(req.headers?.["x-real-ip"] || "") || req.socket?.remoteAddress || "unknown").slice(0, 64);
+  // Header yang diisi Vercel (tidak bisa dipalsukan klien) diutamakan dibanding x-forwarded-for
+  const h = req.headers || {};
+  const vercel = String(h["x-vercel-forwarded-for"] || h["x-real-ip"] || "").split(",")[0].trim();
+  const xf = String(h["x-forwarded-for"] || "").split(",")[0].trim();
+  return (vercel || xf || req.socket?.remoteAddress || "unknown").slice(0, 64);
 }
 
 const waitText = (sec) => (sec >= 90 ? `${Math.ceil(sec / 60)} menit` : `${Math.max(5, Math.ceil(sec))} detik`);
